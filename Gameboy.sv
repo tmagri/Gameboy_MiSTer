@@ -272,7 +272,7 @@ localparam CONF_STR = {
 	"P3OR,Rewind Capture,Off,On;",
 	"P3-;",
 	"P3o3,Super Game Boy + GBC,Off,On;",
-	"P3O[52:51],Overclock,Off,2x,4x,8x;",
+	"P3O[52:51],Overclock,Off,2x,4x;",
 
 	"-;",
 	"R0,Reset;",
@@ -563,7 +563,9 @@ always @(posedge clk_sys) begin
 end
 
 
-wire ce_cpu_ovl = (status[52:51] == 2'd3) ? ce_cpu8x :
+// Mirror the DMA guard for cart_top: keep mapper at base speed during DMA
+// so the mapper clock stays synchronised with the CPU's guarded ce_cpu.
+wire ce_cpu_ovl = DMA_on ? ce_cpu :
                   (status[52:51] == 2'd2) ? ce_cpu4x :
                   (status[52:51] == 2'd1 || speed) ? ce_cpu2x : ce_cpu;
 
@@ -698,7 +700,6 @@ gb gb (
 	.ce_n        ( ce_cpu_n   ),   // 4MHz falling edge clock enable
 	.ce_2x       ( ce_cpu2x   ),   // ~8MHz in dualspeed mode (GBC)
 		.ce_4x       ( ce_cpu4x   ),
-		.ce_8x       ( ce_cpu8x   ),
 		.oc_lvl      ( status[52:51] ),
 	
 	.isGBC       ( isGBC      ),
@@ -957,7 +958,7 @@ video_freak video_freak
 //////////////////////////////// CE ////////////////////////////////////
 
 
-wire ce_cpu, ce_cpu_n, ce_cpu2x, ce_cpu4x, ce_cpu8x;
+wire ce_cpu, ce_cpu_n, ce_cpu2x, ce_cpu4x;
 wire cart_act = cart_wr | cart_rd;
 
 wire fastforward = joystick_0[8] && !ioctl_download && !OSD_STATUS;
@@ -981,7 +982,6 @@ speedcontrol speedcontrol
 	.ce_n        (ce_cpu_n),
 	.ce_2x       (ce_cpu2x),
 	.ce_4x       (ce_cpu4x),
-	.ce_8x       (ce_cpu8x),
 	.refresh     (sdram_pause_refresh),
 	.ff_on       ()
 );

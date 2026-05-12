@@ -27,7 +27,6 @@ module gb (
 	input ce_n,
 	input ce_2x,
 	input ce_4x,
-	input ce_8x,
 	input [1:0] oc_lvl,
 
 	input [7:0] joystick,
@@ -312,7 +311,13 @@ wire cpu_phi_early;
 
 wire clk = clk_sys & ce;
 
-wire ce_cpu = (oc_lvl == 2'd3) ? ce_8x :
+// Guard: never overclock during OAM DMA or the boot ROM.
+// - dma_rd: OAM DMA active — drop to 4 MHz so the game's busy-wait loop
+//   and the DMA counter stay in lock-step and SDRAM data arrives in time.
+// - boot_rom_enabled: the Nintendo/GBC boot ROM runs tight timing loops
+//   (logo scroll, checksum, start-up sound) calibrated for 4 MHz exactly;
+//   overclocking it causes a white-screen crash on first load.
+wire ce_cpu = (dma_rd || boot_rom_enabled) ? ce :
 				(oc_lvl == 2'd2) ? ce_4x :
 				(oc_lvl == 2'd1 || cpu_speed) ? ce_2x : ce;
 wire clk_cpu = clk_sys & ce_cpu;

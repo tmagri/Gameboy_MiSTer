@@ -15,7 +15,6 @@ entity speedcontrol is
       ce_n        : out    std_logic := '0';
       ce_2x       : buffer std_logic := '0';
       ce_4x       : buffer std_logic := '0';
-      ce_8x       : buffer std_logic := '0';
       refresh     : out    std_logic := '0';
       ff_on       : out    std_logic := '0'
    );
@@ -54,7 +53,6 @@ begin
          ce_n        <= '0';
          ce_2x       <= '0';
          ce_4x       <= '0';
-         ce_8x       <= '0';
          refresh     <= '0';
          
          cart_act_1  <= cart_act;
@@ -86,7 +84,6 @@ begin
                   if (clkdiv(0) = '0') then
                      ce_4x    <= '1';
                   end if;
-                  ce_8x <= '1';
                end if;
                
             when PAUSED =>
@@ -139,7 +136,6 @@ begin
                   end if;
                   ce_2x   <= '1';
                   ce_4x   <= '1';
-                  ce_8x   <= '1';
                end if;
             
             when FASTFORWARDEND =>
