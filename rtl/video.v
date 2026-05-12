@@ -140,7 +140,7 @@ reg [9:0] dma_cnt;     // dma runs 4*160 clock cycles = 160us @ 4MHz
 
 // give dma access to oam
 wire [7:0] oam_addr = dma_active?dma_addr[7:0]:cpu_addr;
-wire oam_wr = dma_active?(dma_cnt[1:0] == 2):(cpu_wr && cpu_sel_oam && oam_cpu_allow);
+wire oam_wr = dma_active?(dma_cnt[1:0] == 3):(cpu_wr && cpu_sel_oam && oam_cpu_allow);
 wire [7:0] oam_di = dma_active?dma_data:cpu_di;
 
 // $ff40 LCDC

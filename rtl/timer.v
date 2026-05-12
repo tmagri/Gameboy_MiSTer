@@ -8,6 +8,7 @@ module timer (
 	input  		ce,    // 4 MiHz / 8 MiHz cpu clock
 	input 		ce_4MHz,
 	input 		cpu_speed,
+	input timer_tick,
 	output		irq,
 	
 	// CPU register interface
@@ -63,12 +64,12 @@ module timer (
 	reg [15:0] clk_div;
 	wire [7:0] div = clk_div[15:8];
 
-	always @(posedge clk_sys) begin : CLK_DIV_BLK
+		always @(posedge clk_sys) begin : CLK_DIV_BLK
 		if (reset)
 			clk_div <= {SS_Timer[37:30], SS_Timer[7:0]}; // 16'd8;
 		else if(cpu_sel && cpu_wr && (cpu_addr == 2'b00)) // Writing any value to DIV register clears counter.
 			clk_div <= 16'd2; // For some reason this needs to be set to 2, rather than zero. This differs from sameboy.
-		else if (ce)
+		else if (timer_tick)
 			clk_div <= clk_div + 16'd1;
 	end
 

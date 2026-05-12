@@ -26,6 +26,9 @@ module gb (
 	input ce,
 	input ce_n,
 	input ce_2x,
+	input ce_4x,
+	input ce_8x,
+	input [1:0] oc_lvl,
 
 	input [7:0] joystick,
 	input isGBC,
@@ -309,8 +312,11 @@ wire cpu_phi_early;
 
 wire clk = clk_sys & ce;
 
-wire ce_cpu = cpu_speed ? ce_2x:ce;
+wire ce_cpu = (oc_lvl == 2'd3) ? ce_8x :
+				(oc_lvl == 2'd2) ? ce_4x :
+				(oc_lvl == 2'd1 || cpu_speed) ? ce_2x : ce;
 wire clk_cpu = clk_sys & ce_cpu;
+wire ce_timer = cpu_speed ? ce_2x : ce;
 
 // when hdma is enabled stop CPU (GBC). Finish read/write before stopping CPU
 wire hdma_cpu_stop = (isGBC & hdma_active & cpu_rd_n & cpu_wr_n);
@@ -666,7 +672,8 @@ timer timer (
 	.clk_sys		     ( clk_sys       ),
 	.ce                  ( ce_cpu        ), // 2x in fast mode
 	.ce_4MHz 		     (ce), // Always 4 MiHz
-	.cpu_speed			 ( cpu_speed 	 ),
+	.cpu_speed ( cpu_speed ),
+		.timer_tick ( ce_timer ),
 
 	.irq         		 ( timer_irq     ),
 				 
