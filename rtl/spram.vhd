@@ -7,7 +7,8 @@ USE altera_mf.altera_mf_components.all;
 ENTITY spram IS
 	generic (
 		 addr_width : integer := 8;
-		 data_width : integer := 8
+		 data_width : integer := 8;
+		 init_file  : string := "UNUSED"
 	); 
 	PORT
 	(
@@ -39,7 +40,8 @@ BEGIN
 		read_during_write_mode_port_a => "NEW_DATA_NO_NBE_READ",
 		widthad_a => addr_width,
 		width_a => data_width,
-		width_byteena_a => 1
+		width_byteena_a => 1,
+		init_file => init_file
 	)
 	PORT MAP (
 		address_a => address,

@@ -255,6 +255,7 @@ localparam CONF_STR = {
 	"P2FC4,BIN,Load GBC Boot;",
 	"P2FC5,BIN,Load DMG Boot;",
 	"P2FC6,BIN,Load SGB Boot;",
+	"P2FC8,SFC,Load SGB BIOS;",
 	"P2-;",
 	"d6P2O[37],GBC/GBA mode,GBC,GBA;",
     "d8P2O[42],Fast boot,Off,On;",
@@ -290,7 +291,8 @@ localparam CONF_STR = {
 	"Restore state 3,",
 	"Save to state 4,",
 	"Restore state 4,",
-	"Rewinding...;",
+	"Rewinding...,",
+	"SGB BIOS not loaded;",
 	"V,v",`BUILD_DATE
 };
 
@@ -401,8 +403,8 @@ hps_io #(.CONF_STR(CONF_STR), .WIDE(1)) hps_io
 	.ps2_key(ps2_key),
 	.ps2_mouse(ps2_mouse),
 
-	.info_req(ss_info_req),
-	.info(ss_info),
+	.info_req(ss_info_req | sgb_bios_info_req),
+	.info(ss_info_req ? ss_info : 8'd15),
 	
 	.RTC(RTC_bcd),
 	.TIMESTAMP(RTC_time)
@@ -430,7 +432,34 @@ wire cgb_boot_download = ioctl_download && (filetype == 4);
 wire dmg_boot_download = ioctl_download && (filetype == 5);
 wire sgb_boot_download = ioctl_download && (filetype == 6);
 wire cgb_lut_download = ioctl_download && (filetype == 7);
+wire sgb_bios_download = ioctl_download && (filetype == 8);
 wire boot_download = cgb_boot_download | dmg_boot_download | sgb_boot_download;
+
+// SGB BIOS loaded flag (SCPU stays in reset until BIOS has been written to SDRAM)
+localparam SGB_ROM_BASE = 25'h1800000;  // 24 MB in SDRAM
+reg sgb_bios_loaded = 0;
+reg sgb_bios_dn_r   = 0;
+always @(posedge clk_sys) begin
+	sgb_bios_dn_r <= sgb_bios_download;
+	if (sgb_bios_dn_r & ~sgb_bios_download) sgb_bios_loaded <= 1;  // falling edge = done
+end
+// SCPU only runs when SGB BIOS is loaded, SGB is enabled, and the game is actually SGB
+// "On" mode is treated as an explicit force-enable to avoid header-detection misses.
+wire sgb_force_on    = (sgb_en == 2'b10);
+wire sgb_mode_en     = (|sgb_en) & (isSGB_game | sgb_force_on);
+wire sgb_snes_active = sgb_bios_loaded & sgb_mode_en;
+wire sgb_snes_reset  = reset | sgb_bios_download | ~sgb_snes_active;
+
+// Show OSD notification when an SGB-compatible game loads but the BIOS hasn't been sent yet
+reg sgb_bios_info_req;
+reg cart_dn_prev;
+always @(posedge clk_sys) begin
+	cart_dn_prev      <= cart_download;
+	sgb_bios_info_req <= 0;
+	// Falling edge of cart_download = ROM just finished loading
+	if (cart_dn_prev & ~cart_download & sgb_mode_en & ~sgb_bios_loaded)
+		sgb_bios_info_req <= 1;
+end
 
 ///////////////////////////// Bootrom added features ///////////////////////////
 
@@ -485,6 +514,25 @@ wire sdram_busy;
 
 wire [15:0] save_dout;
 
+// SGB BIOS download mux into ch0 (16-bit word writes, same path as cart ROM)
+wire [24:0] ch0_addr_w = sgb_bios_download ? (SGB_ROM_BASE + ioctl_addr[24:0]) : sdram_addr;
+wire        ch0_wr_w   = sdram_we | (sgb_bios_download & ioctl_wr);
+wire        ch0_rd_w   = sgb_bios_download ? 1'b0 : sdram_oe;
+wire [15:0] ch0_din_w  = sgb_bios_download ? ioctl_dout : sdram_di;
+wire        ch0_word_w = sgb_bios_download | cart_download | savestate_ovr;
+
+// ch2 – SDRAM ROM reads for the 65C816 SCPU at runtime
+wire        sdram_sgb_rd;
+wire [24:0] sdram_sgb_addr;
+wire  [7:0] sdram_sgb_dout;
+wire        sdram_sgb_busy;
+
+// Synchronise ch2_busy (clk_ram domain) to clk_sys
+reg [2:0] sgb_busy_sync;
+always @(posedge clk_sys) sgb_busy_sync <= {sgb_busy_sync[1:0], sdram_sgb_busy};
+wire snes_rom_busy = sgb_busy_sync[1];          // synchronised busy level
+wire snes_rom_ack  = sgb_busy_sync[2] & ~sgb_busy_sync[1]; // falling edge = data ready
+
 assign Savestate_CRAMReadData = bram_save ? Savestate_CRAM_Q : sdram_do;
 
 sdram sdram
@@ -505,14 +553,14 @@ sdram sdram
 	.clk        ( clk_ram           ),
 	.init       (0), //~clock_locked),
 
-	// ROM + Cart RAM
-	.ch0_addr   ( sdram_addr  ),
-	.ch0_wr     ( sdram_we ),
-	.ch0_din    ( sdram_di  ),
-	.ch0_rd     ( sdram_oe ),
-	.ch0_dout   ( sdram_do   ),
-	.ch0_word   ( cart_download | savestate_ovr),
-	.ch0_busy   ( sdram_busy),
+	// ROM + Cart RAM  (ch0 also handles SGB BIOS download)
+	.ch0_addr   ( ch0_addr_w  ),
+	.ch0_wr     ( ch0_wr_w    ),
+	.ch0_din    ( ch0_din_w   ),
+	.ch0_rd     ( ch0_rd_w    ),
+	.ch0_dout   ( sdram_do    ),
+	.ch0_word   ( ch0_word_w  ),
+	.ch0_busy   ( sdram_busy  ),
 
 	// HPS Cart RAM Save/Load
 	.ch1_addr   ( { CARTRAM_BANK, 6'd0, save_addr, 1'b0 } ),
@@ -523,12 +571,13 @@ sdram sdram
 	.ch1_word   ( 1'b1 ),
 	.ch1_busy   ( save_busy ),
 
-	.ch2_addr   ( 0 ),
-	.ch2_wr     ( 0 ),
-	.ch2_din    ( 0 ),
-	.ch2_rd     ( 0 ),
-	.ch2_dout   (   ),
-	.ch2_busy   (   ),
+	// ch2 – 65C816 ROM reads from SDRAM
+	.ch2_addr   ( sdram_sgb_addr ),
+	.ch2_wr     ( 1'b0           ),
+	.ch2_din    ( 8'd0           ),
+	.ch2_rd     ( sdram_sgb_rd   ),
+	.ch2_dout   ( sdram_sgb_dout ),
+	.ch2_busy   ( sdram_sgb_busy ),
 
 	.refresh    ( sdram_pause_refresh )
 );
@@ -661,7 +710,29 @@ wire DMA_on;
 
 assign AUDIO_S = 1;
 
-wire reset = (RESET | status[0] | buttons[1] | cart_download | boot_download | bk_loading);
+wire reset = (RESET | status[0] | buttons[1] | cart_download | boot_download | bk_loading | sgb_bios_download);
+// ICD2 GB reset gate: when SGB BIOS is active the SCPU controls GB reset
+// (gb_rst_n starts at 0 after ICD2 reset; BIOS releases it once SPC700 is initialised)
+// Timeout (~2 s at 33 MHz) prevents a stuck BIOS from locking the GB in reset forever.
+reg [25:0] icd2_hold_timer;
+reg        icd2_hold_timed_out;
+always @(posedge clk_sys) begin
+    if (reset | ~sgb_snes_active) begin
+        icd2_hold_timer    <= 0;
+        icd2_hold_timed_out <= 0;
+    end else if (sgb_icd2_gb_rst_n) begin
+        // BIOS released GB normally – cancel timeout counter
+        icd2_hold_timer    <= 0;
+        icd2_hold_timed_out <= 0;
+    end else if (~icd2_hold_timed_out) begin
+        if (&icd2_hold_timer)
+            icd2_hold_timed_out <= 1;
+        else
+            icd2_hold_timer <= icd2_hold_timer + 1'd1;
+    end
+end
+wire gb_icd2_hold = sgb_snes_active & ~sgb_icd2_gb_rst_n & ~icd2_hold_timed_out;
+wire gb_reset_in  = reset | gb_icd2_hold;
 wire speed;
 reg megaduck = 0;
 
@@ -684,7 +755,7 @@ wire [15:0] GB_AUDIO_R;
 
 // the gameboy itself
 gb gb (
-	.reset	    ( reset      ),
+	.reset	    ( gb_reset_in ),
 	
 	.clk_sys     ( clk_sys    ),
 	.ce          ( ce_cpu     ),   // the whole gameboy runs on 4mhnz
@@ -789,8 +860,19 @@ gb gb (
 	.rewind_active(status[27] & joystick_0[10])
 );
 
-assign AUDIO_L = (fast_forward && status[25]) ? 16'd0 : GB_AUDIO_L;
-assign AUDIO_R = (fast_forward && status[25]) ? 16'd0 : GB_AUDIO_R;
+// Mix SGB SPC700 audio with native GB audio (saturating signed add)
+wire signed [16:0] mix_l_s = $signed({GB_AUDIO_L[15], GB_AUDIO_L}) + $signed({sgb_snd_l[15], sgb_snd_l});
+wire signed [16:0] mix_r_s = $signed({GB_AUDIO_R[15], GB_AUDIO_R}) + $signed({sgb_snd_r[15], sgb_snd_r});
+// Overflow: sign bit (bit 16) differs from result sign (bit 15)
+wire [15:0] mixed_l = (mix_l_s[16:15] == 2'b01) ? 16'h7FFF :
+                      (mix_l_s[16:15] == 2'b10) ? 16'h8000 :
+                       mix_l_s[15:0];
+wire [15:0] mixed_r = (mix_r_s[16:15] == 2'b01) ? 16'h7FFF :
+                      (mix_r_s[16:15] == 2'b10) ? 16'h8000 :
+                       mix_r_s[15:0];
+
+assign AUDIO_L = (fast_forward && status[25]) ? 16'd0 : mixed_l;
+assign AUDIO_R = (fast_forward && status[25]) ? 16'd0 : mixed_r;
 
 // the lcd to vga converter
 wire [7:0] R,G,B;
@@ -863,6 +945,149 @@ wire sgb_pal_en;
 wire [1:0] sgb_en = status[24:23];
 wire sgb_border_en = sgb_en[1];
 
+// ── SGB audio signals (sgb.v → sgb_snes.sv) ──────────────────────────────
+// (sgb.v still decodes packets for border/palette; audio now goes via sgb_snes)
+wire        sgb_sound_cmd_en;
+wire  [7:0] sgb_sound_sfx_a, sgb_sound_sfx_b, sgb_sound_attr, sgb_sound_score;
+wire        sgb_sound_fallback_en;
+wire        sgb_sou_trn_wr;
+wire [15:0] sgb_sou_trn_data;
+wire        sgb_sou_trn_done;
+
+// SPC700 I/O port bus – now driven by sgb_snes (65C816 BIOS) instead of sgb_sound FSM
+wire  [1:0] spc_pa;
+wire  [7:0] spc_do;      // CPU→SPC  (sgb_snes → SMP)
+wire  [7:0] spc_di;      // SPC→CPU  (SMP → sgb_snes)
+wire        spc_pawr_n, spc_pard_n;
+wire        spc_cs,  spc_cs_n;     // PA[6], PA[7] from 65C816 bus B
+wire        sgb_sysclkf_ce; /* sgb_sysclkr_ce */ // from SCPU → SMP.SYSCLKF_CE
+
+// SNES-path SPC bus signals
+wire  [1:0] spc_pa_snes;
+wire  [7:0] spc_do_snes;
+wire        spc_pawr_n_snes, spc_pard_n_snes;
+wire        spc_cs_snes,  spc_cs_n_snes;
+wire        sgb_sysclkf_ce_snes, sgb_sysclkr_ce_snes;
+
+// Legacy fallback SPC bus signals
+wire  [1:0] spc_pa_legacy;
+wire  [7:0] spc_do_legacy;
+wire        spc_pawr_n_legacy, spc_pard_n_legacy;
+wire [15:0] sgb_legacy_audio_l, sgb_legacy_audio_r;
+
+// SGB audio output from the SPC700 DSP
+wire [15:0] sgb_audio_l, sgb_audio_r;
+
+// SMP <-> DSP <-> APU RAM interconnect
+wire [15:0] apu_smp_a;
+wire  [7:0] apu_smp_do, apu_smp_di;
+wire        apu_smp_we;
+wire        apu_smp_ce, apu_smp_en_r, apu_smp_en_f;
+
+wire [15:0] apu_ram_a;
+wire  [7:0] apu_ram_d, apu_ram_q;
+wire        apu_ram_ce_n, apu_ram_oe_n, apu_ram_we_n;
+
+SMP sgb_smp (
+	.CLK       ( clk_sys                ),
+	.RST_N     ( ~reset                 ),
+	.CE        ( apu_smp_ce             ),
+	.EN_R      ( apu_smp_en_r           ),
+	.EN_F      ( apu_smp_en_f           ),
+	.SYSCLKF_CE( sgb_sysclkf_ce         ),
+	.A         ( apu_smp_a              ),
+	.DI        ( apu_smp_di             ),
+	.DO        ( apu_smp_do             ),
+	.WE        ( apu_smp_we             ),
+	.PA        ( spc_pa                 ),
+	.PARD_N    ( spc_pard_n             ),
+	.PAWR_N    ( spc_pawr_n             ),
+	.CPU_DI    ( spc_do                 ),
+	.CPU_DO    ( spc_di                 ),
+	.CS        ( spc_cs                 ),
+	.CS_N      ( spc_cs_n               ),
+	.SPC_S0    (                        ),
+	.IO_ADDR   ( 17'd0                  ),
+	.IO_DAT    ( 16'd0                  ),
+	.IO_WR     ( 1'b0                   ),
+	.SS_ADDR   ( 8'd0                   ),
+	.SS_WR     ( 1'b0                   ),
+	.SS_DI     ( 8'd0                   ),
+	.SS_DO     (                        )
+);
+
+// ── Diagnostic: force-clear DSP MUTE_FLG after ~2s of SCPU running ──────
+// The DSP starts with MUTE=1 after reset. Normally the SGB BIOS uploads the
+// N-SPC driver which clears it. If the BIOS never reaches that point, the
+// DSP outputs silence forever. This diagnostic forces unmute after a delay
+// so we can tell if the sound driver is actually running.
+reg [25:0] dsp_unmute_timer;
+reg        dsp_unmute_pulse;
+always @(posedge clk_sys) begin
+	dsp_unmute_pulse <= 0;
+	if (reset | sgb_snes_reset) begin
+		dsp_unmute_timer <= 0;
+	end else if (!dsp_unmute_timer[25]) begin
+		dsp_unmute_timer <= dsp_unmute_timer + 1'd1;
+		if (dsp_unmute_timer == 26'h3FFFFFF)  // ~2 seconds at 33 MHz
+			dsp_unmute_pulse <= 1;
+	end
+end
+// IO_ADDR[16:8] = 9'h01x selects DSP regs; IO_ADDR[7:0]=$6C = FLG register
+// IO_DAT[7:0] = $00 clears RST_FLG, MUTE_FLG, ECEN_FLG
+wire [16:0] dsp_io_addr = dsp_unmute_pulse ? {9'h001, 8'h6C} : 17'd0;
+wire [15:0] dsp_io_dat  = dsp_unmute_pulse ? 16'h0000         : 16'd0;
+wire        dsp_io_wr   = dsp_unmute_pulse;
+
+DSP sgb_dsp (
+	.CLK       ( clk_sys                ),
+	.RST_N     ( ~reset                 ),
+	.ENABLE    ( 1'b1                   ),
+	.PAL       ( 1'b0                   ),
+	.SMP_EN_F  ( apu_smp_en_f           ),
+	.SMP_EN_R  ( apu_smp_en_r           ),
+	.SMP_A     ( apu_smp_a              ),
+	.SMP_DO    ( apu_smp_do             ),
+	.SMP_DI    ( apu_smp_di             ),
+	.SMP_WE    ( apu_smp_we             ),
+	.SMP_CE    ( apu_smp_ce             ),
+	.RAM_A     ( apu_ram_a              ),
+	.RAM_D     ( apu_ram_d              ),
+	.RAM_Q     ( apu_ram_q              ),
+	.RAM_CE_N  ( apu_ram_ce_n           ),
+	.RAM_OE_N  ( apu_ram_oe_n           ),
+	.RAM_WE_N  ( apu_ram_we_n           ),
+	.LRCK      (                        ),
+	.BCK       (                        ),
+	.SDAT      (                        ),
+	.IO_ADDR   ( dsp_io_addr            ),
+	.IO_DAT    ( dsp_io_dat             ),
+	.IO_WR     ( dsp_io_wr              ),
+	.SS_ADDR   ( 9'd0                   ),
+	.SS_REGS_SEL( 1'b0                  ),
+	.SS_WR     ( 1'b0                   ),
+	.SS_DI     ( 8'd0                   ),
+	.SS_DO     (                        ),
+	.CH_EN     ( 8'hFF                  ),
+	.AUDIO_L   ( sgb_audio_l            ),
+	.AUDIO_R   ( sgb_audio_r            ),
+	.MUTE      (                        ),
+	.SND_RDY   (                        )
+);
+
+spram #(
+	.addr_width(16),
+	.data_width(8),
+	.init_file("rtl/sgb_apu.mif")
+) sgb_apu_ram (
+	.clock      ( clk_sys                ),
+	.clken      ( ~apu_ram_ce_n          ),
+	.address    ( apu_ram_a              ),
+	.data       ( apu_ram_d              ),
+	.wren       ( ~apu_ram_we_n & ~apu_ram_ce_n ),
+	.q          ( apu_ram_q              )
+);
+
 sgb sgb (
 	.reset       ( reset       ),
 	.clk_sys     ( clk_sys     ),
@@ -878,7 +1103,7 @@ sgb sgb (
 	.joy_p54     ( joy_p54     ),
 	.joy_do      ( joy_do_sgb  ),
 
-	.sgb_en      ( |sgb_en & isSGB_game & (~isGBC | status[35]) ),
+	.sgb_en      ( sgb_mode_en & (~isGBC | status[35]) ),
 	.tint        ( tint[1]     ),
 	.isGBC_game  ( isGBC & isGBC_game ),
 
@@ -905,8 +1130,118 @@ sgb sgb (
 	.sgb_lcd_freeze  ( sgb_lcd_freeze  ),
 	.sgb_lcd_clkena  ( sgb_lcd_clkena  ),
 	.sgb_lcd_mode    ( sgb_lcd_mode    ),
-	.sgb_lcd_vsync   ( sgb_lcd_vsync   )
+	.sgb_lcd_vsync   ( sgb_lcd_vsync   ),
+
+	// SGB audio
+	.sound_cmd_en    ( sgb_sound_cmd_en   ),
+	.sound_sfx_a     ( sgb_sound_sfx_a    ),
+	.sound_sfx_b     ( sgb_sound_sfx_b    ),
+	.sound_attr      ( sgb_sound_attr     ),
+	.sound_score     ( sgb_sound_score    ),
+	.sound_fallback_en ( sgb_sound_fallback_en ),
+	.sou_trn_wr      ( sgb_sou_trn_wr     ),
+	.sou_trn_data    ( sgb_sou_trn_data   ),
+	.sou_trn_done    ( sgb_sou_trn_done   )
 );
+
+// ── SGB audio controller (65C816 SNES BIOS + ICD2 approach) ──────────────
+// Replaces the old sgb_sound.sv direct-SPC700-drive state machine.
+// The 65C816 BIOS ROM handles all SPC700 protocol details.
+wire [15:0] sgb_snd_l, sgb_snd_r;
+wire        sgb_icd2_gb_rst_n;
+
+// If SNES-side path never touches SPC ports, fall back to legacy forwarding.
+reg [25:0] sgb_spc_snes_idle_ctr;
+reg        sgb_spc_fallback;
+wire       snes_spc_active_now = (~spc_pawr_n_snes) | (~spc_pard_n_snes);
+always @(posedge clk_sys) begin
+	if (reset | sgb_snes_reset | ~sgb_mode_en) begin
+		sgb_spc_snes_idle_ctr <= 0;
+		sgb_spc_fallback      <= 0;
+	end else if (!sgb_spc_fallback) begin
+		if (snes_spc_active_now) begin
+			sgb_spc_snes_idle_ctr <= 0;
+		end else if (!sgb_spc_snes_idle_ctr[25]) begin
+			sgb_spc_snes_idle_ctr <= sgb_spc_snes_idle_ctr + 1'd1;
+			if (sgb_spc_snes_idle_ctr == 26'h3FFFFFF)
+				sgb_spc_fallback <= 1'b1;
+		end
+	end
+end
+
+wire use_legacy_spc = sgb_spc_fallback;
+assign spc_pa       = use_legacy_spc ? spc_pa_legacy       : spc_pa_snes;
+assign spc_do       = use_legacy_spc ? spc_do_legacy       : spc_do_snes;
+assign spc_pawr_n   = use_legacy_spc ? spc_pawr_n_legacy   : spc_pawr_n_snes;
+assign spc_pard_n   = use_legacy_spc ? spc_pard_n_legacy   : spc_pard_n_snes;
+assign spc_cs       = use_legacy_spc ? 1'b0                : spc_cs_snes;
+assign spc_cs_n     = use_legacy_spc ? 1'b0                : spc_cs_n_snes;
+assign sgb_sysclkf_ce = use_legacy_spc ? apu_smp_en_f      : sgb_sysclkf_ce_snes;
+// assign sgb_sysclkr_ce = use_legacy_spc ? apu_smp_en_r      : sgb_sysclkr_ce_snes;
+
+sgb_sound sgb_sound_fallback (
+	.clk_sys       ( clk_sys                                                ),
+	.reset         ( reset                                                  ),
+	.ce            ( ce_cpu                                                 ),
+	.sgb_en        ( sgb_mode_en & (~isGBC | status[35])                    ),
+	.sou_trn_wr    ( sgb_sou_trn_wr                                         ),
+	.sou_trn_data  ( sgb_sou_trn_data                                       ),
+	.sou_trn_done  ( sgb_sou_trn_done                                       ),
+	.sound_cmd_en  ( sgb_sound_cmd_en                                       ),
+	.sound_sfx_a   ( sgb_sound_sfx_a                                        ),
+	.sound_sfx_b   ( sgb_sound_sfx_b                                        ),
+	.sound_attr    ( sgb_sound_attr                                         ),
+	.sound_score   ( sgb_sound_score                                        ),
+	.sound_fallback_en( sgb_sound_fallback_en                                      ),
+	.spc_pa        ( spc_pa_legacy                                          ),
+	.spc_do        ( spc_do_legacy                                          ),
+	.spc_di        ( spc_di                                                 ),
+	.spc_pawr_n    ( spc_pawr_n_legacy                                      ),
+	.spc_pard_n    ( spc_pard_n_legacy                                      ),
+	.apu_audio_l   ( sgb_audio_l                                            ),
+	.apu_audio_r   ( sgb_audio_r                                            ),
+	.audio_l       ( sgb_legacy_audio_l                                     ),
+	.audio_r       ( sgb_legacy_audio_r                                     ),
+	.apu_en_r      (                                                        ),
+	.apu_en_f      (                                                        )
+);
+
+sgb_snes sgb_snes_inst (
+	.clk_sys       ( clk_sys                                             ),
+	.reset         ( sgb_snes_reset                                      ),
+
+	// GB LCD signals for ICD2 tile/packet capture
+	.lcd_clkena    ( lcd_clkena                                          ),
+	.lcd_data      ( lcd_data_gb[1:0]                                    ),
+	.lcd_vsync     ( lcd_vsync                                           ),
+
+	// GB joystick (ICD2 decodes P14/P15 bit-bang packets)
+	.joy_p54       ( joy_p54                                             ),
+	.joy_do        (                                                     ),
+	.gb_rst_n      ( sgb_icd2_gb_rst_n                                   ),
+
+	// SPC700 CPU-port bus
+	.spc_pa        ( spc_pa_snes                                         ),
+	.spc_cpu_di    ( spc_do_snes                                         ),
+	.spc_cpu_do    ( spc_di                                              ),
+	.spc_pawr_n    ( spc_pawr_n_snes                                     ),
+	.spc_pard_n    ( spc_pard_n_snes                                     ),
+	.spc_cs        ( spc_cs_snes                                         ),
+	.spc_cs_n      ( spc_cs_n_snes                                       ),
+	.sysclkf_ce    ( sgb_sysclkf_ce_snes                                 ),
+	// .sysclkr_ce    ( sgb_sysclkr_ce_snes                                 ),
+
+	// SDRAM ROM reads (ch2)
+	.rom_rd        ( sdram_sgb_rd                                        ),
+	.rom_addr      ( sdram_sgb_addr                                      ),
+	.rom_q         ( sdram_sgb_dout                                      ),
+	.rom_busy      ( snes_rom_busy                                       ),
+	.rom_ack       ( snes_rom_ack                                        )
+);
+
+// DSP audio → mix with native GB audio
+assign sgb_snd_l = sgb_audio_l;
+assign sgb_snd_r = sgb_audio_r;
 
 reg HSync, VSync;
 always @(posedge CLK_VIDEO) begin

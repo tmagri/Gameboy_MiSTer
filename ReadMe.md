@@ -54,3 +54,10 @@ Gamepad:
 - <kbd>SAVESTATEBUTTON</kbd>+<kbd>LEFT</kbd>/<kbd>RIGHT</kbd> prev/next savestate slot
 - <kbd>SAVESTATEBUTTON</kbd>+<kbd>START</kbd>+<kbd>DOWN</kbd> saves to the selected slot
 - <kbd>SAVESTATEBUTTON</kbd>+<kbd>START</kbd>+<kbd>UP</kbd> loads from the selected slot
+
+## DK94 Pauline Scream Analysis
+- **The Myth:** People often think the Game Boy plays a 4-bit PCM "Help". In reality, the DMG only plays standard 8-bit noise synth.
+- **The Reality:** The high-quality "Help!" scream exists *only* as an SNES `.brr` audio sample.
+- **The Process:** DK94 uploads this `.brr` sample and an SNES (65816) audio driver to the SGB via `SOU_TRN`. It then triggers playback by writing directly to SNES WRAM via `DATA_SND` and calling `JUMP`.
+- **The `Gameboy_MiSTer` Limitation:** `Gameboy_MiSTer` lacks an SNES CPU. To save space, it implements an "SGB Bypass" that discards `SOU_TRN` sample uploads and loads a static `.mif` ROM containing only default N-SPC sounds. Therefore, the Pauline `.brr` sample is completely rejected by the FPGA and never loaded into RAM.
+- **The Conclusion:** A pure HLE hack in `Gameboy_MiSTer` can only substitute the scream with a built-in default SGB sound effect (like applause or an explosion). To get the actual "Help! Help!" PCM voice clip, we must switch to `SGB_MiSTer_tmp` and fix its cycle-accurate ICD2 buffer dropping issues, because only `SGB_MiSTer_tmp` possesses the SNES CPU capable of executing the `JUMP` driver and handling the `.brr` playback.

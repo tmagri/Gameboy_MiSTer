@@ -42,7 +42,19 @@ module sgb (
 	output reg [1:0]  sgb_lcd_mode,
 	output reg        sgb_lcd_on,
 	output reg        sgb_lcd_freeze,
-	output reg        sgb_lcd_vsync
+	output reg        sgb_lcd_vsync,
+
+	// SGB audio outputs (fed to sgb_sound.sv)
+	output reg        sound_cmd_en,   // pulse when SOUND ($08) packet complete
+	output reg  [7:0] sound_sfx_a,   // SOUND byte 1: Sound Effect A code
+	output reg  [7:0] sound_sfx_b,   // SOUND byte 2: Sound Effect B code
+	output reg  [7:0] sound_attr,    // SOUND byte 3: pitch/volume attributes
+	output reg  [7:0] sound_score,   // SOUND byte 4: music score code
+	output reg        sound_fallback_en, // pulse: DK94 execution fallback trigger
+
+	output wire       sou_trn_wr,    // pulse: 16-bit word available during SOU_TRN transfer
+	output wire [15:0] sou_trn_data, // {plane1[7:0], plane0[7:0]} from VRAM transfer
+	output reg        sou_trn_done   // pulse: SOU_TRN frame transfer complete
 );
 
 localparam CMD_PAL01    = 5'h00;
@@ -53,9 +65,13 @@ localparam CMD_ATTR_BLK = 5'h04;
 localparam CMD_ATTR_LIN = 5'h05;
 localparam CMD_ATTR_DIV = 5'h06;
 localparam CMD_ATTR_CHR = 5'h07;
+localparam CMD_SOUND    = 5'h08;  // SGB audio: trigger pre-defined / N-SPC sound
+localparam CMD_SOU_TRN  = 5'h09;  // SGB audio: VRAM-transfer sound program/data to SPC700
 localparam CMD_PAL_SET  = 5'h0A;
 localparam CMD_PAL_TRN  = 5'h0B;
+localparam CMD_DATA_SND = 5'h0F;  // SGB SNES Work RAM write (DK94 voice payload)
 localparam CMD_MLT_REQ  = 5'h11;
+localparam CMD_JUMP     = 5'h12;  // SGB SNES execution jump (DK94 voice trigger)
 localparam CMD_CHR_TRN  = 5'h13;
 localparam CMD_PCT_TRN  = 5'h14;
 localparam CMD_ATTR_TRN = 5'h15;
@@ -124,7 +140,15 @@ always @(posedge clk_sys) begin
 		mask_en <= 0;
 		packet_end <= 1'b1;
 		mlt_ctrl <= 0;
+		sound_cmd_en <= 0;
+		sound_sfx_a  <= 0;
+		sound_sfx_b  <= 0;
+		sound_attr   <= 0;
+		sound_score  <= 0;
+		sound_fallback_en <= 0;
 	 end else if (ce) begin
+		sound_cmd_en <= 0;  // clear pulse each cycle
+		sound_fallback_en <= 0; // clear pulse each cycle
 		old_p15 <= p15;
 		old_p14 <= p14;
 
@@ -183,8 +207,27 @@ always @(posedge clk_sys) begin
 				end
 				CMD_PCT_TRN,
 				CMD_PAL_TRN,
-				CMD_ATTR_TRN: begin
+				CMD_ATTR_TRN,
+				CMD_SOU_TRN: begin  // SOU_TRN reuses the same VRAM-capture machinery
 					if (byte_cnt == 5'd1) trn_start <= 1'b1;
+				 end
+
+				CMD_JUMP: begin // DK94 plays PCM via SNES code execution at $1800
+					if (byte_cnt == 5'd1) sound_fallback_en <= 1'b1;
+				end
+				CMD_DATA_SND: ; // Unused for HLE, but parsed safely by existing length/packet_cnt logic
+
+				CMD_SOUND: begin
+					// Capture the four payload bytes (bytes 1-4 of the packet)
+					case (byte_cnt)
+						5'd1: sound_sfx_a  <= data;
+						5'd2: sound_sfx_b  <= data;
+						5'd3: sound_attr   <= data;
+						5'd4: begin
+							sound_score  <= data;
+							sound_cmd_en <= 1'b1;  // pulse: command complete
+						end
+					endcase
 				end
 				CMD_PAL01,
 				CMD_PAL23,
@@ -413,7 +456,9 @@ always @(posedge clk_sys) begin
 	if (reset) begin
 		pct_trn_done <= 0;
 		chr_trn_done <= 0;
+		sou_trn_done <= 0;
 	end else if (ce) begin
+		sou_trn_done <= 0;  // single-cycle pulse
 		frame_end <= 0;
 
 		old_lcd_off <= lcd_off;
@@ -444,6 +489,7 @@ always @(posedge clk_sys) begin
 				if (trn_en) begin
 					if (cmd == CMD_PCT_TRN) pct_trn_done <= 1'b1;
 					if (cmd == CMD_CHR_TRN) chr_trn_done <= 1'b1;
+					if (cmd == CMD_SOU_TRN) sou_trn_done <= 1'b1; // notify sgb_sound
 				end
 			end
 		end
@@ -483,6 +529,11 @@ localparam TILE_PAL_SIZE = 14'd0128;
 (* ramstyle="no_rw_check" *) reg [15:0] attr_files_ram[45*45];
 
 wire trn_data_wr = (ce && lcd_clkena && trn_en && &pix_x[2:0] && !tile_number[8]);
+
+// SOU_TRN audio-transfer outputs: expose the VRAM-capture word stream so that
+// sgb_sound.sv can buffer and upload it to the SPC700 via the IPL protocol.
+assign sou_trn_wr   = trn_data_wr && (cmd == CMD_SOU_TRN);
+assign sou_trn_data = trn_data;   // {plane1[7:0], plane0[7:0]}
 
 wire tile_map_download = (border_download && ioctl_wr && ioctl_addr >= TILE_RAM_SIZE && ioctl_addr < TILE_RAM_SIZE+TILE_MAP_SIZE);
 wire [9:0] tile_map_wr_addr = tile_map_download ? ioctl_addr[10:1] : pixel_wr_addr[12:3];

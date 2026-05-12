@@ -25,6 +25,19 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/workboy.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/ig_kb.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/megaduck_laptop.sv
 set_global_assignment -name VERILOG_FILE rtl/sgb.v
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/sgb_sound.sv
+set_global_assignment -name VHDL_FILE rtl/spc700/CEGen.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/SPC700_pkg.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/ALU.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/AddSub.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/AddrGen.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/BCDAdj.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/MCode.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/MulDiv.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/SPC700.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/SMP.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/DSP_PKG.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/DSP.vhd
 set_global_assignment -name VERILOG_FILE rtl/cart.v
 set_global_assignment -name VERILOG_FILE rtl/mappers/mappers.v
 set_global_assignment -name VERILOG_FILE rtl/mappers/mbc1.v
@@ -44,3 +57,15 @@ set_global_assignment -name VERILOG_FILE rtl/mappers/megaduck.v
 set_global_assignment -name VERILOG_FILE rtl/mappers/misc.v
 set_global_assignment -name SDC_FILE Gameboy.sdc
 set_global_assignment -name SYSTEMVERILOG_FILE Gameboy.sv
+# ── SNES CPU + ICD2 for SGB audio (65C816 BIOS approach) ─────────────────
+set_global_assignment -name VHDL_FILE rtl/snes/65C816/P65816_pkg.vhd
+set_global_assignment -name VHDL_FILE rtl/snes/65C816/BCDAdder.vhd
+set_global_assignment -name VHDL_FILE rtl/snes/65C816/AddSubBCD.vhd
+set_global_assignment -name VHDL_FILE rtl/snes/65C816/ALU.vhd
+set_global_assignment -name VHDL_FILE rtl/snes/65C816/AddrGen.vhd
+set_global_assignment -name VHDL_FILE rtl/snes/65C816/MCode.vhd
+set_global_assignment -name VHDL_FILE rtl/snes/65C816/P65C816.vhd
+set_global_assignment -name VHDL_FILE rtl/snes/SWRAM.vhd
+set_global_assignment -name VHDL_FILE rtl/snes/CPU.vhd
+set_global_assignment -name VERILOG_FILE rtl/snes/ICD2.v
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/snes/sgb_snes.sv
