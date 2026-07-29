@@ -738,7 +738,13 @@ gb gb (
 	.audio_l 	 ( GB_AUDIO_L ),
 	.audio_r 	 ( GB_AUDIO_R ),
 	.audio_no_pops (status[43]),
-	
+
+	// SGB sound HLE
+	.sgb_snd_trig      ( sgb_snd_trig      ),
+	.sgb_snd_id        ( sgb_snd_id        ),
+	.sgb_snd_mute      ( sgb_snd_mute      ),
+	.sgb_sou_trn_valid ( sgb_sou_trn_valid ),
+
 	// interface to the lcd
 	.lcd_clkena  ( lcd_clkena ),
 	.lcd_data    ( lcd_data   ),
@@ -873,6 +879,8 @@ wire [1:0] sgb_lcd_mode;
 wire sgb_pal_en;
 wire [1:0] sgb_en = status[24:23];
 wire sgb_border_en = sgb_en[1];
+wire sgb_snd_trig, sgb_snd_mute, sgb_sou_trn_valid;
+wire [7:0] sgb_snd_id;
 
 sgb sgb (
 	.reset       ( reset       ),
@@ -916,7 +924,12 @@ sgb sgb (
 	.sgb_lcd_freeze  ( sgb_lcd_freeze  ),
 	.sgb_lcd_clkena  ( sgb_lcd_clkena  ),
 	.sgb_lcd_mode    ( sgb_lcd_mode    ),
-	.sgb_lcd_vsync   ( sgb_lcd_vsync   )
+	.sgb_lcd_vsync   ( sgb_lcd_vsync   ),
+
+	.snd_trig        ( sgb_snd_trig      ),
+	.snd_id          ( sgb_snd_id        ),
+	.snd_mute        ( sgb_snd_mute      ),
+	.sou_trn_valid   ( sgb_sou_trn_valid )
 );
 
 reg HSync, VSync;

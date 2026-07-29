@@ -66,6 +66,12 @@ module gb (
 	output [15:0] audio_r,
 	input         audio_no_pops,
 
+	// SGB sound HLE triggers (from sgb.v packet engine)
+	input         sgb_snd_trig,
+	input  [7:0]  sgb_snd_id,
+	input         sgb_snd_mute,
+	input         sgb_sou_trn_valid,
+
 	// Megaduck?
 	input megaduck,
 
@@ -465,6 +471,8 @@ end
 wire audio_rd = !cpu_rd_n && sel_audio;
 wire audio_wr = !cpu_wr_n && sel_audio;
 
+wire [15:0] apu_l, apu_r; // raw APU output; SGB BRR PCM mixed in below
+
 gbc_snd audio (
 	.clk				( clk_sys			),
 	.ce            ( ce           ),
@@ -480,15 +488,45 @@ gbc_snd audio (
    .s1_readdata 	( snd_d_out       ),
 	.s1_writedata  ( snd_d_in       	),
 
-   .snd_left 		( audio_l  			),
-	.snd_right  	( audio_r  			),
-	
-  .SaveStateBus_Din  (SaveStateBus_Din ), 
+   .snd_left 		( apu_l  			),
+	.snd_right  	( apu_r  			),
+
+  .SaveStateBus_Din  (SaveStateBus_Din ),
   .SaveStateBus_Adr  (SaveStateBus_Adr ),
   .SaveStateBus_wren (SaveStateBus_wren),
   .SaveStateBus_rst  (SaveStateBus_rst ),
   .SaveStateBus_Dout (SaveStateBus_wired_or[5])
 );
+
+// --------------------- SGB BRR custom audio (HLE) -------------------
+// sgb_snd snoops VRAM writes into a fixed 4KB rolling cache and decodes
+// the BRR sample the game uploads over SOU_TRN (full SNES BRR: all four
+// predictor filters, 16-bit signed, saturating) when a SOUND packet
+// triggers it. Emits full 16-bit signed PCM at 11025 Hz, saturating-mixed
+// into both channels here ahead of audio_filter (this port's
+// pop-suppression path; upstream's audio_no_pops). See sgb_snd.v for the
+// data layout derived from the DKGB disassembly.
+wire [15:0] sgb_pcm;
+sgb_snd sgb_snd_inst (
+	.clk_sys       ( clk_sys           ),
+	.reset         ( reset_ss          ),
+	.sgb_en        ( isSGB             ),
+	.snd_trig      ( sgb_snd_trig      ),
+	.snd_id        ( sgb_snd_id        ),
+	.snd_mute      ( sgb_snd_mute      ),
+	.sou_trn_valid ( sgb_sou_trn_valid ),
+	.sp_ce         ( ce_cpu            ),
+	.sp_wren       ( vram_wren         ),
+	.sp_addr       ( vram_addr[11:0]   ),
+	.sp_data       ( vram_di           ),
+	.pcm_out       ( sgb_pcm           )
+);
+
+// Primitive saturating mix -- no volume scaling, saturation only.
+wire [16:0] mix_l = {apu_l[15], apu_l} + {{1{sgb_pcm[15]}}, sgb_pcm};
+wire [16:0] mix_r = {apu_r[15], apu_r} + {{1{sgb_pcm[15]}}, sgb_pcm};
+assign audio_l = (mix_l[16] ^ mix_l[15]) ? (mix_l[16] ? 16'h8000 : 16'h7FFF) : mix_l[15:0];
+assign audio_r = (mix_r[16] ^ mix_r[15]) ? (mix_r[16] ? 16'h8000 : 16'h7FFF) : mix_r[15:0];
 
 // --------------------------------------------------------------------
 // -----------------------serial port()--------------------------------

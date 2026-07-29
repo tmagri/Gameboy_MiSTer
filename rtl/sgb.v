@@ -42,7 +42,13 @@ module sgb (
 	output reg [1:0]  sgb_lcd_mode,
 	output reg        sgb_lcd_on,
 	output reg        sgb_lcd_freeze,
-	output reg        sgb_lcd_vsync
+	output reg        sgb_lcd_vsync,
+
+	// SGB sound HLE triggers (playback engine: sgb_snd.v)
+	output reg        snd_trig,
+	output reg [7:0]  snd_id,
+	output reg        snd_mute,
+	output reg        sou_trn_valid
 );
 
 localparam CMD_PAL01    = 5'h00;
@@ -61,6 +67,8 @@ localparam CMD_PCT_TRN  = 5'h14;
 localparam CMD_ATTR_TRN = 5'h15;
 localparam CMD_ATTR_SET = 5'h16;
 localparam CMD_MASK_EN  = 5'h17;
+localparam CMD_SOUND   = 5'h08; // header $41: SGB sound effect trigger
+localparam CMD_SOU_TRN = 5'h09; // header $49: 4KB sound data VRAM transfer
 // Below are used by the bios to transfer the cart header to the SNES.
 // These do not include the length in byte 0.
 // https://tcrf.net/Super_Game_Boy#Fx_Command_Group_Used_by_The_SGB_Boot_ROM
@@ -124,6 +132,10 @@ always @(posedge clk_sys) begin
 		mask_en <= 0;
 		packet_end <= 1'b1;
 		mlt_ctrl <= 0;
+		sou_trn_valid <= 0;
+		snd_trig <= 0;
+		snd_id <= 0;
+		snd_mute <= 0;
 	 end else if (ce) begin
 		old_p15 <= p15;
 		old_p14 <= p14;
@@ -150,6 +162,7 @@ always @(posedge clk_sys) begin
 		end
 
 		trn_start <= 0;
+		snd_trig <= 0;
 		pal_set <= 0;
 		attr_set <= 0;
 		pal0123_wr <= 0;
@@ -330,6 +343,20 @@ always @(posedge clk_sys) begin
 					if (byte_cnt == 5'd1) begin
 						mask_en <= data[1:0];
 					end
+				end
+				// SGB sound HLE: SOUND ($41) latches the Effect A id/attr and
+				// pulses the BRR playback trigger (sgb_snd.v). SOU_TRN ($49)
+				// marks the 4KB VRAM-snooped sample cache as valid -- per SGB
+				// docs the transfer is always exactly 4 KBytes.
+				CMD_SOUND: begin
+					if (byte_cnt == 5'd1) snd_id <= data;
+					if (byte_cnt == 5'd3) begin
+						snd_mute <= (data[3:2] == 2'b11);
+						snd_trig <= 1'b1;
+					end
+				end
+				CMD_SOU_TRN: begin
+					if (byte_cnt == 5'd1) sou_trn_valid <= 1'b1;
 				end
 			endcase
 
