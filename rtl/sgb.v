@@ -163,6 +163,7 @@ always @(posedge clk_sys) begin
 
 		trn_start <= 0;
 		snd_trig <= 0;
+		sou_trn_valid <= 0;
 		pal_set <= 0;
 		attr_set <= 0;
 		pal0123_wr <= 0;
@@ -346,8 +347,10 @@ always @(posedge clk_sys) begin
 				end
 				// SGB sound HLE: SOUND ($41) latches the Effect A id/attr and
 				// pulses the BRR playback trigger (sgb_snd.v). SOU_TRN ($49)
-				// marks the 4KB VRAM-snooped sample cache as valid -- per SGB
-				// docs the transfer is always exactly 4 KBytes.
+				// pulses sou_trn_valid once per transfer -- the game sends two
+				// (SPC driver, then the sample); sgb_snd counts them and freezes
+				// its VRAM-snooped cache once both are resident. Per SGB docs each
+				// transfer is always exactly 4 KBytes.
 				CMD_SOUND: begin
 					if (byte_cnt == 5'd1) snd_id <= data;
 					if (byte_cnt == 5'd3) begin

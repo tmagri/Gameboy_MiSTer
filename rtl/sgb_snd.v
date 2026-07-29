@@ -10,9 +10,12 @@
 //   INCR = 11025 * (2^32 / 2^25) = 11025 * 128 = 1411200
 // is integer-exact and the overflow tick is precisely 11025 Hz.
 //
-// Mechanism: a rolling 4KB cache snoops every VRAM write (port B is the
-// read-only decode side). Donkey Kong '94 uploads its SGB sound data once at
-// boot with two SOU_TRN packets (DKGBDisasm src/sgb_functions.asm, .onSGB):
+// Mechanism: a 4KB cache snoops VRAM writes (port B is the read-only decode
+// side) and is FROZEN once the sound data is resident (see "cache freeze"
+// below) -- otherwise normal gameplay tile writes to VRAM $8000-$9FFF, which
+// alias the same cache addresses, would overwrite the sample before the SOUND
+// trigger fires. Donkey Kong '94 uploads its SGB sound data once at boot with
+// two SOU_TRN packets (DKGBDisasm src/sgb_functions.asm, .onSGB):
 //   1) UnknownData_0c_5ddd (the SPC700 driver), then
 //   2) the Pauline-help blob at ROM $6438, length $0bca (3018 bytes),
 // each written to VRAM $8800 and followed by a SOU_TRN (packet index $20).
@@ -92,10 +95,21 @@ reg  [3:0]  brr_shift;
 reg  [1:0]  brr_filter;
 reg         brr_end;
 reg         trig_old;
+reg         sou_trn_old;
+reg  [1:0]  sou_trn_cnt;       // SOU_TRN transfers seen (DKGB sends two at boot)
 
 // BRR predictor history (signed 16-bit, persists across blocks).
 reg signed [15:0] prev1;
 reg signed [15:0] prev2;
+
+// --- SOU_TRN strobe / cache freeze ------------------------------------------
+// sou_trn_valid pulses once per SOU_TRN transfer. DKGB sends two at boot (the
+// SPC driver, then the Pauline sample). Once both are resident we freeze the
+// cache (stop snooping): normal gameplay writes tile graphics to VRAM
+// $8000-$9FFF, which alias these same 4KB cache addresses, and would otherwise
+// overwrite the sample long before the (much later) SOUND trigger plays it.
+wire        sou_trn_strobe = sou_trn_valid & ~sou_trn_old;
+wire        sample_ready   = (sou_trn_cnt >= 2'd2);
 
 // --- 4KB rolling sample cache (dual-port BSRAM) -----------------------------
 wire [7:0] rd_byte;
@@ -104,7 +118,7 @@ dpram #(12,8) cache (
     .clock_a   (clk_sys),
     .clken_a   (sp_ce),
     .address_a (sp_addr),
-    .wren_a    (sp_wren),
+    .wren_a    (sp_wren & ~sample_ready),
     .data_a    (sp_data),
     .q_a       (),
 
@@ -153,27 +167,30 @@ wire trig = snd_trig & ~trig_old;
 
 // --- main FSM ----------------------------------------------------------------
 always @(posedge clk_sys) begin
-    trig_old <= snd_trig;
-    phase    <= phase_next[31:0];
+    trig_old    <= snd_trig;
+    sou_trn_old <= sou_trn_valid;
+    if (sou_trn_strobe && !sample_ready) sou_trn_cnt <= sou_trn_cnt + 2'd1;
+    phase       <= phase_next[31:0];
 
     if (reset || !sgb_en) begin
-        state     <= S_IDLE;
-        pcm_out   <= 16'd0;
-        prev1     <= 16'sd0;
-        prev2     <= 16'sd0;
-        block_ptr <= 12'd0;
-        rd_addr   <= 12'd0;
-        blkdata   <= 64'd0;
-        byte_i    <= 4'd0;
-        nib_i     <= 5'd0;
-        phase     <= 32'd0;
+        state      <= S_IDLE;
+        pcm_out    <= 16'd0;
+        prev1      <= 16'sd0;
+        prev2      <= 16'sd0;
+        block_ptr  <= 12'd0;
+        rd_addr    <= 12'd0;
+        blkdata    <= 64'd0;
+        byte_i     <= 4'd0;
+        nib_i      <= 5'd0;
+        phase      <= 32'd0;
+        sou_trn_cnt <= 2'd0;
     end else if (trig) begin
         if (snd_id == 8'd0) begin
             // dummy/retrigger: leave any playing sample alone
         end else if (snd_id[7] | snd_mute) begin
             state   <= S_IDLE;            // $80 = stop; volume 3 = mute
             pcm_out <= 16'd0;
-        end else if (sou_trn_valid) begin
+        end else if (sample_ready) begin
             // Valid play request: DKGB's only sounding id is $0C -> the
             // Pauline scream. Start at SAMPLE_BASE; clear filter history.
             block_ptr <= SAMPLE_BASE;
