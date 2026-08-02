@@ -66,11 +66,12 @@ module gb (
 	output [15:0] audio_r,
 	input         audio_no_pops,
 
-	// SGB sound HLE triggers (from sgb.v packet engine)
-	input         sgb_snd_trig,
-	input  [7:0]  sgb_snd_id,
-	input         sgb_snd_mute,
-	input         sgb_sou_trn_valid,
+ // SGB sound HLE triggers (from sgb.v packet engine)
+ input         sgb_snd_trig,
+ input  [7:0]  sgb_snd_id,
+ input         sgb_snd_mute,
+ input  [7:0]  sgb_snd_z,
+ input         sgb_sou_trn_valid,
 
 	// Megaduck?
 	input megaduck,
@@ -514,6 +515,7 @@ sgb_snd sgb_snd_inst (
 	.snd_trig      ( sgb_snd_trig      ),
 	.snd_id        ( sgb_snd_id        ),
 	.snd_mute      ( sgb_snd_mute      ),
+	.snd_z         ( sgb_snd_z         ),
 	.sou_trn_valid ( sgb_sou_trn_valid ),
 	.sp_ce         ( ce_cpu            ),
 	.sp_wren       ( vram_wren         ),
@@ -522,9 +524,11 @@ sgb_snd sgb_snd_inst (
 	.pcm_out       ( sgb_pcm           )
 );
 
-// Primitive saturating mix -- no volume scaling, saturation only.
-wire [16:0] mix_l = {apu_l[15], apu_l} + {{1{sgb_pcm[15]}}, sgb_pcm};
-wire [16:0] mix_r = {apu_r[15], apu_r} + {{1{sgb_pcm[15]}}, sgb_pcm};
+// Attenuate SGB PCM (SNES DSP applies voice+master volume; raw BRR is ~93%
+// full-scale). >>2 = 25% to match typical SGB SFX loudness vs GB APU.
+wire signed [15:0] sgb_pcm_att = $signed(sgb_pcm) >>> 2;
+wire [16:0] mix_l = {apu_l[15], apu_l} + {{1{sgb_pcm_att[15]}}, sgb_pcm_att};
+wire [16:0] mix_r = {apu_r[15], apu_r} + {{1{sgb_pcm_att[15]}}, sgb_pcm_att};
 assign audio_l = (mix_l[16] ^ mix_l[15]) ? (mix_l[16] ? 16'h8000 : 16'h7FFF) : mix_l[15:0];
 assign audio_r = (mix_r[16] ^ mix_r[15]) ? (mix_r[16] ? 16'h8000 : 16'h7FFF) : mix_r[15:0];
 

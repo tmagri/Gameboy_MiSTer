@@ -743,6 +743,7 @@ gb gb (
 	.sgb_snd_trig      ( sgb_snd_trig      ),
 	.sgb_snd_id        ( sgb_snd_id        ),
 	.sgb_snd_mute      ( sgb_snd_mute      ),
+	.sgb_snd_z         ( sgb_snd_z         ),
 	.sgb_sou_trn_valid ( sgb_sou_trn_valid ),
 
 	// interface to the lcd
@@ -881,6 +882,7 @@ wire [1:0] sgb_en = status[24:23];
 wire sgb_border_en = sgb_en[1];
 wire sgb_snd_trig, sgb_snd_mute, sgb_sou_trn_valid;
 wire [7:0] sgb_snd_id;
+wire [7:0] sgb_snd_z;
 
 sgb sgb (
 	.reset       ( reset       ),
@@ -929,6 +931,7 @@ sgb sgb (
 	.snd_trig        ( sgb_snd_trig      ),
 	.snd_id          ( sgb_snd_id        ),
 	.snd_mute        ( sgb_snd_mute      ),
+	.snd_z           ( sgb_snd_z         ),
 	.sou_trn_valid   ( sgb_sou_trn_valid )
 );
 

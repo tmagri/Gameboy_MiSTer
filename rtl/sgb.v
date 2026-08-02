@@ -48,6 +48,7 @@ module sgb (
 	output reg        snd_trig,
 	output reg [7:0]  snd_id,
 	output reg        snd_mute,
+	output reg [7:0]  snd_z,
 	output reg        sou_trn_valid
 );
 
@@ -136,6 +137,7 @@ always @(posedge clk_sys) begin
 		snd_trig <= 0;
 		snd_id <= 0;
 		snd_mute <= 0;
+		snd_z <= 0;
 	 end else if (ce) begin
 		old_p15 <= p15;
 		old_p14 <= p14;
@@ -345,16 +347,17 @@ always @(posedge clk_sys) begin
 						mask_en <= data[1:0];
 					end
 				end
-				// SGB sound HLE: SOUND ($41) latches the Effect A id/attr and
-				// pulses the BRR playback trigger (sgb_snd.v). SOU_TRN ($49)
-				// pulses sou_trn_valid once per transfer -- the game sends two
-				// (SPC driver, then the sample); sgb_snd counts them and freezes
-				// its VRAM-snooped cache once both are resident. Per SGB docs each
-				// transfer is always exactly 4 KBytes.
+				// SGB sound HLE: SOUND ($41) latches X (byte 1 -> snd_id) and
+				// Z (byte 4 -> snd_z), then pulses the BRR playback trigger
+				// (sgb_snd.v). DKGB triggers the Pauline cry with an INLINE
+				// packet `sgb_sound $00,$00,0,0,0,0,1` (bank_010.asm:8510-8512),
+				// so X=$00 and Z=$01 — NOT Packet_2's $0C which is never sent.
+				// sgb_snd uses Z to decide play (1) vs stop (3) vs X bit-7 stop.
+				// SOU_TRN ($49) pulses sou_trn_valid once per transfer.
 				CMD_SOUND: begin
 					if (byte_cnt == 5'd1) snd_id <= data;
-					if (byte_cnt == 5'd3) begin
-						snd_mute <= (data[3:2] == 2'b11);
+					if (byte_cnt == 5'd4) begin
+						snd_z    <= data;
 						snd_trig <= 1'b1;
 					end
 				end

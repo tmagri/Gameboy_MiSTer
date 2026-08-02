@@ -19,11 +19,12 @@
 //   1) UnknownData_0c_5ddd (the SPC700 driver), then
 //   2) the Pauline-help blob at ROM $6438, length $0bca (3018 bytes),
 // each written to VRAM $8800 and followed by a SOU_TRN (packet index $20).
-// A SOUND packet ($41) later triggers playback; DKGB defines exactly one
-// sounding effect, Packet_2 = `sgb_sound $0C,...` (data/sgb_packets.asm:232),
-// so the only playable sound id is $0C (Packet_28 $80 = stop, Packet_74 $00 =
-// dummy). sgb.v already decodes this into snd_id/snd_mute/snd_trig and latches
-// sou_trn_valid on SOU_TRN.
+// A SOUND packet ($41) later triggers playback; DKGB does NOT use Packet_2
+// (sgb_sound $0C,...) -- that entry is never sent. Instead the cry is fired
+// by an INLINE packet at bank_010.asm:8510-8512: `sgb_sound $00,$00,0,0,0,0,1`
+// i.e. X=$00, Z=$01. sgb.v captures X (byte 1) and Z (byte 4) and pulses
+// snd_trig on byte 4; sgb_snd plays when Z==1, stops when Z==3 or X bit-7.
+// Packet_28 ($80) = stop, Packet_74 ($00,$00,...,3) = dummy/stop.
 //
 // The Pauline scream is standard SNES BRR: SGBPaulineHelpScreamSFX
 // (audio/sfx/sgb_pauline_help_scream.brr, 331 x 9-byte blocks, terminated by
@@ -52,9 +53,10 @@ module sgb_snd (
     input             sgb_en,         // isSGB
 
     // Packet-engine triggers (gb.v SGB engine)
-    input             snd_trig,       // held pulse: SOUND packet byte 3 done
-    input      [7:0]  snd_id,         // SOUND Effect A sound id
-    input             snd_mute,       // SOUND attr volume == 3 (mute -> stop)
+    input             snd_trig,       // held pulse: SOUND packet byte 4 done
+    input      [7:0]  snd_id,         // SOUND X  (byte 1) -- $80 bit = stop
+    input             snd_mute,       // (unused, kept for port compatibility)
+    input      [7:0]  snd_z,          // SOUND Z  (byte 4) -- 1=play, 3=stop
     input             sou_trn_valid,  // a SOU_TRN payload has been latched
 
     // VRAM snoop -- rolling 4KB sample cache
@@ -185,20 +187,22 @@ always @(posedge clk_sys) begin
         phase      <= 32'd0;
         sou_trn_cnt <= 2'd0;
     end else if (trig) begin
-        if (snd_id == 8'd0) begin
-            // dummy/retrigger: leave any playing sample alone
-        end else if (snd_id[7] | snd_mute) begin
-            state   <= S_IDLE;            // $80 = stop; volume 3 = mute
+        // DKGB sends exactly three SOUND packets:
+        //   Pauline cry (inline, bank_010.asm:8510): X=$00 Z=$01 -> PLAY
+        //   Stop     (Packet_28): X=$80 Z=$00 -> STOP
+        //   Dummy    (Packet_74): X=$00 Z=$03 -> STOP
+        if (snd_id[7] || snd_z == 8'd3) begin
+            state   <= S_IDLE;            // X>=80 or Z=3: stop/reset
             pcm_out <= 16'd0;
-        end else if (sample_ready) begin
-            // Valid play request: DKGB's only sounding id is $0C -> the
-            // Pauline scream. Start at SAMPLE_BASE; clear filter history.
+        end else if (snd_z == 8'd1 && sample_ready) begin
+            // Z = 1: play the Pauline scream from SAMPLE_BASE.
             block_ptr <= SAMPLE_BASE;
             prev1     <= 16'sd0;
             prev2     <= 16'sd0;
             pcm_out   <= 16'd0;
             state     <= S_HDR_ISSUE;
         end
+        // Other Z values (e.g. Z=0): leave any playing sample alone.
     end else begin
         case (state)
         S_IDLE: ;
