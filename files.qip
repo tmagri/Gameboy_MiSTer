@@ -26,6 +26,20 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/ig_kb.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/megaduck_laptop.sv
 set_global_assignment -name VERILOG_FILE rtl/sgb.v
 set_global_assignment -name VERILOG_FILE rtl/sgb_snd.v
+# SGB sound LLE: SPC700 (SMP) + S-DSP (DSP) audio (no full SNES)
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/sgb_sound.sv
+set_global_assignment -name VHDL_FILE rtl/spc700/SPC700_pkg.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/CEGen.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/ALU.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/AddSub.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/AddrGen.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/BCDAdj.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/MulDiv.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/MCode.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/SPC700.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/SMP.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/DSP_PKG.vhd
+set_global_assignment -name VHDL_FILE rtl/spc700/DSP.vhd
 set_global_assignment -name VERILOG_FILE rtl/cart.v
 set_global_assignment -name VERILOG_FILE rtl/mappers/mappers.v
 set_global_assignment -name VERILOG_FILE rtl/mappers/mbc1.v

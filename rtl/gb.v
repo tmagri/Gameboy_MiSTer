@@ -72,6 +72,7 @@ module gb (
  input         sgb_snd_mute,
  input  [7:0]  sgb_snd_z,
  input         sgb_sou_trn_valid,
+ input         sgb_snd_hle_en,   // 1 = HLE audio active, 0 = silent (SPC700 path)
 
 	// Megaduck?
 	input megaduck,
@@ -511,7 +512,7 @@ wire [15:0] sgb_pcm;
 sgb_snd sgb_snd_inst (
 	.clk_sys       ( clk_sys           ),
 	.reset         ( reset_ss          ),
-	.sgb_en        ( isSGB             ),
+	.sgb_en        ( isSGB & sgb_snd_hle_en ),
 	.snd_trig      ( sgb_snd_trig      ),
 	.snd_id        ( sgb_snd_id        ),
 	.snd_mute      ( sgb_snd_mute      ),
@@ -526,7 +527,8 @@ sgb_snd sgb_snd_inst (
 
 // Attenuate SGB PCM (SNES DSP applies voice+master volume; raw BRR is ~93%
 // full-scale). >>2 = 25% to match typical SGB SFX loudness vs GB APU.
-wire signed [15:0] sgb_pcm_att = $signed(sgb_pcm) >>> 2;
+// Gated by sgb_snd_hle_en so the HLE is silent when the SPC700 path is active.
+wire signed [15:0] sgb_pcm_att = sgb_snd_hle_en ? ($signed(sgb_pcm) >>> 2) : 16'sd0;
 wire [16:0] mix_l = {apu_l[15], apu_l} + {{1{sgb_pcm_att[15]}}, sgb_pcm_att};
 wire [16:0] mix_r = {apu_r[15], apu_r} + {{1{sgb_pcm_att[15]}}, sgb_pcm_att};
 assign audio_l = (mix_l[16] ^ mix_l[15]) ? (mix_l[16] ? 16'h8000 : 16'h7FFF) : mix_l[15:0];

@@ -216,6 +216,7 @@ localparam CONF_STR = {
 	"-;",
 	"ONO,Super Game Boy,Off,Palette,On;",
 	"d5FC2,SGB,Load SGB border;",
+	"OB,SGB Sound,SPC700,HLE;",
 	"-;",
 	"C,Cheats;",
 	"h0OH,Cheats enabled,Yes,No;",
@@ -745,6 +746,7 @@ gb gb (
 	.sgb_snd_mute      ( sgb_snd_mute      ),
 	.sgb_snd_z         ( sgb_snd_z         ),
 	.sgb_sou_trn_valid ( sgb_sou_trn_valid ),
+	.sgb_snd_hle_en    ( sgb_snd_hle       ),
 
 	// interface to the lcd
 	.lcd_clkena  ( lcd_clkena ),
@@ -807,8 +809,20 @@ gb gb (
 	.rewind_active(status[27] & joystick_0[10])
 );
 
-assign AUDIO_L = (fast_forward && status[25]) ? 16'd0 : GB_AUDIO_L;
-assign AUDIO_R = (fast_forward && status[25]) ? 16'd0 : GB_AUDIO_R;
+// Mix the SPC700/S-DSP (LLE) audio with the Game Boy APU audio.  GB_AUDIO_L/R
+// already excludes the HLE contribution when the SPC700 path is selected
+// (sgb_snd_hle_en=0 in gb.v).  Saturating signed add.
+wire signed [16:0] sgb_mix_l = $signed({GB_AUDIO_L[15], GB_AUDIO_L})
+                             + $signed({sgb_lle_audio_l[15], sgb_lle_audio_l});
+wire signed [16:0] sgb_mix_r = $signed({GB_AUDIO_R[15], GB_AUDIO_R})
+                             + $signed({sgb_lle_audio_r[15], sgb_lle_audio_r});
+wire [15:0] sgb_audio_l = (sgb_mix_l > 17'sd32767) ? 16'h7FFF
+                        : (sgb_mix_l < -17'sd32768) ? 16'h8000 : sgb_mix_l[15:0];
+wire [15:0] sgb_audio_r = (sgb_mix_r > 17'sd32767) ? 16'h7FFF
+                        : (sgb_mix_r < -17'sd32768) ? 16'h8000 : sgb_mix_r[15:0];
+
+assign AUDIO_L = (fast_forward && status[25]) ? 16'd0 : sgb_audio_l;
+assign AUDIO_R = (fast_forward && status[25]) ? 16'd0 : sgb_audio_r;
 
 // the lcd to vga converter
 wire [7:0] R,G,B;
@@ -884,6 +898,17 @@ wire sgb_snd_trig, sgb_snd_mute, sgb_sou_trn_valid;
 wire [7:0] sgb_snd_id;
 wire [7:0] sgb_snd_z;
 
+// SGB sound backend select: status[11] 0 = SPC700 (LLE, default), 1 = HLE
+wire sgb_snd_hle = status[11];
+wire sgb_snd_lle = ~sgb_snd_hle;
+wire sgb_mode_active = |sgb_en & isSGB_game & (~isGBC | status[35]);
+
+// SGB sound LLE taps (sgb.v -> sgb_sound.sv)
+wire        sgb_sound_cmd_en;
+wire  [7:0] sgb_sound_sfx_a, sgb_sound_sfx_b, sgb_sound_attr, sgb_sound_score;
+wire        sgb_sou_trn_wr, sgb_sou_trn_done;
+wire [15:0] sgb_sou_trn_data;
+
 sgb sgb (
 	.reset       ( reset       ),
 	.clk_sys     ( clk_sys     ),
@@ -899,7 +924,7 @@ sgb sgb (
 	.joy_p54     ( joy_p54     ),
 	.joy_do      ( joy_do_sgb  ),
 
-	.sgb_en      ( |sgb_en & isSGB_game & (~isGBC | status[35]) ),
+	.sgb_en      ( sgb_mode_active ),
 	.tint        ( tint[1]     ),
 	.isGBC_game  ( isGBC & isGBC_game ),
 
@@ -932,7 +957,168 @@ sgb sgb (
 	.snd_id          ( sgb_snd_id        ),
 	.snd_mute        ( sgb_snd_mute      ),
 	.snd_z           ( sgb_snd_z         ),
-	.sou_trn_valid   ( sgb_sou_trn_valid )
+	.sou_trn_valid   ( sgb_sou_trn_valid ),
+
+	// SGB sound LLE taps
+	.sound_cmd_en    ( sgb_sound_cmd_en  ),
+	.sound_sfx_a     ( sgb_sound_sfx_a   ),
+	.sound_sfx_b     ( sgb_sound_sfx_b   ),
+	.sound_attr      ( sgb_sound_attr    ),
+	.sound_score     ( sgb_sound_score   ),
+	.sou_trn_wr      ( sgb_sou_trn_wr    ),
+	.sou_trn_data    ( sgb_sou_trn_data  ),
+	.sou_trn_done    ( sgb_sou_trn_done  )
+);
+
+// ===========================================================================
+// SGB sound LLE : real SPC700 (SMP) + S-DSP (DSP) + 64 KB APU RAM
+// Active when status[11]=0 (SPC700) and SGB mode is on.  The HLE in gb.v is
+// silenced in that case (sgb_snd_hle_en=0).
+// ===========================================================================
+wire sgb_lle_en = sgb_snd_lle & sgb_mode_active;
+
+// ---- controller <-> SMP port bus ----
+wire [1:0]  spc_pa;
+wire [7:0]  spc_do, spc_di;
+wire        spc_pawr_n, spc_pard_n, spc_cs, spc_cs_n;
+wire        ctrl_spc_reset_n, ctrl_sou_busy;
+wire        ctrl_sou_ram_wr;
+wire [15:0] ctrl_sou_ram_addr;
+wire [7:0]  ctrl_sou_ram_data;
+
+// ---- SMP <-> DSP interconnect ----
+wire [15:0] smp_a;
+wire  [7:0] smp_do, smp_di;
+wire        smp_we;
+wire        smp_ce, smp_en_r, smp_en_f;
+
+// ---- DSP <-> APU RAM ----
+wire [15:0] apu_ram_a;
+wire  [7:0] apu_ram_d, apu_ram_q;
+wire        apu_ram_ce_n, apu_ram_oe_n, apu_ram_we_n;
+
+// SPC700/DSP reset (controller holds it low during SOU_TRN direct writes)
+wire spc_rst_n = ctrl_spc_reset_n;
+
+sgb_sound #(.DEFAULT_EXEC(16'h0400)) sgb_sound_inst (
+	.clk_sys       ( clk_sys              ),
+	.reset         ( reset | ~sgb_lle_en  ),
+	.sgb_en        ( sgb_lle_en           ),
+
+	.sound_cmd_en  ( sgb_sound_cmd_en     ),
+	.sound_sfx_a   ( sgb_sound_sfx_a      ),
+	.sound_sfx_b   ( sgb_sound_sfx_b      ),
+	.sound_attr    ( sgb_sound_attr       ),
+	.sound_score   ( sgb_sound_score      ),
+
+	.sou_trn_wr    ( sgb_sou_trn_wr       ),
+	.sou_trn_data  ( sgb_sou_trn_data     ),
+	.sou_trn_done  ( sgb_sou_trn_done     ),
+
+	.spc_pa        ( spc_pa               ),
+	.spc_do        ( spc_do               ),
+	.spc_di        ( spc_di               ),
+	.spc_pawr_n    ( spc_pawr_n           ),
+	.spc_pard_n    ( spc_pard_n           ),
+	.spc_cs        ( spc_cs               ),
+	.spc_cs_n      ( spc_cs_n             ),
+
+	.spc_reset_n   ( ctrl_spc_reset_n     ),
+	.sou_busy      ( ctrl_sou_busy        ),
+	.sou_ram_wr    ( ctrl_sou_ram_wr      ),
+	.sou_ram_addr  ( ctrl_sou_ram_addr    ),
+	.sou_ram_data  ( ctrl_sou_ram_data    ),
+	.spc_ready     (                      )
+);
+
+SMP sgb_smp (
+	.CLK       ( clk_sys    ),
+	.RST_N     ( spc_rst_n  ),
+	.CE        ( smp_ce     ),
+	.EN_R      ( smp_en_r   ),
+	.EN_F      ( smp_en_f   ),
+	.SYSCLKF_CE( smp_en_f   ),
+	.A         ( smp_a      ),
+	.DI        ( smp_di     ),
+	.DO        ( smp_do     ),
+	.WE        ( smp_we     ),
+	.PA        ( spc_pa     ),
+	.PARD_N    ( spc_pard_n ),
+	.PAWR_N    ( spc_pawr_n ),
+	.CPU_DI    ( spc_do     ),
+	.CPU_DO    ( spc_di     ),
+	.CS        ( spc_cs     ),
+	.CS_N      ( spc_cs_n   ),
+	.SPC_S0    (            ),
+	.IO_ADDR   ( 17'd0      ),
+	.IO_DAT    ( 16'd0      ),
+	.IO_WR     ( 1'b0       ),
+	.SS_ADDR   ( 8'd0       ),
+	.SS_WR     ( 1'b0       ),
+	.SS_DI     ( 8'd0       ),
+	.SS_DO     (            )
+);
+
+wire [15:0] sgb_lle_audio_l, sgb_lle_audio_r;
+
+DSP sgb_dsp (
+	.CLK       ( clk_sys                     ),
+	.RST_N     ( spc_rst_n                   ),
+	.ENABLE    ( sgb_lle_en & ~ctrl_sou_busy ),
+	.PAL       ( 1'b0                        ),
+	.SMP_EN_F  ( smp_en_f                    ),
+	.SMP_EN_R  ( smp_en_r                    ),
+	.SMP_A     ( smp_a                       ),
+	.SMP_DO    ( smp_do                      ),
+	.SMP_DI    ( smp_di                      ),
+	.SMP_WE    ( smp_we                      ),
+	.SMP_CE    ( smp_ce                      ),
+	.RAM_A     ( apu_ram_a                   ),
+	.RAM_D     ( apu_ram_d                   ),
+	.RAM_Q     ( apu_ram_q                   ),
+	.RAM_CE_N  ( apu_ram_ce_n                ),
+	.RAM_OE_N  ( apu_ram_oe_n                ),
+	.RAM_WE_N  ( apu_ram_we_n                ),
+	.LRCK      (                             ),
+	.BCK       (                             ),
+	.SDAT      (                             ),
+	.IO_ADDR   ( 17'd0                       ),
+	.IO_DAT    ( 16'd0                       ),
+	.IO_WR     ( 1'b0                        ),
+	.SS_ADDR   ( 9'd0                        ),
+	.SS_REGS_SEL( 1'b0                       ),
+	.SS_WR     ( 1'b0                        ),
+	.SS_DI     ( 8'd0                        ),
+	.SS_DO     (                             ),
+	.CH_EN     ( 8'hFF                       ),
+	.AUDIO_L   ( sgb_lle_audio_l             ),
+	.AUDIO_R   ( sgb_lle_audio_r             ),
+	.MUTE      (                             ),
+	.SND_RDY   (                             )
+);
+
+// 64 KB APU RAM.  Port A = SMP/DSP (through the DSP RAM mux), Port B = direct
+// SOU_TRN writes from the controller.  Preloaded with the N-SPC engine image.
+// Port-A writes are blocked while the controller owns the bus (SOU_TRN).
+wire apu_a_wr = ~apu_ram_we_n & ~apu_ram_ce_n & ~ctrl_sou_busy & sgb_lle_en;
+wire apu_a_en = ~apu_ram_ce_n;
+
+dpram_dif #(.addr_width_a(16), .data_width_a(8),
+            .addr_width_b(16), .data_width_b(8),
+            .mem_init_file("rtl/sgb_apu.mif")) sgb_apu_ram (
+	.clock    ( clk_sys             ),
+	.address_a( apu_ram_a           ),
+	.data_a   ( apu_ram_d           ),
+	.wren_a   ( apu_a_wr            ),
+	.q_a      ( apu_ram_q           ),
+	.enable_a ( apu_a_en            ),
+	.cs_a     ( 1'b1                ),
+	.address_b( ctrl_sou_ram_addr   ),
+	.data_b   ( ctrl_sou_ram_data   ),
+	.wren_b   ( ctrl_sou_ram_wr     ),
+	.q_b      (                     ),
+	.enable_b ( 1'b1                ),
+	.cs_b     ( 1'b1                )
 );
 
 reg HSync, VSync;

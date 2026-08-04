@@ -49,7 +49,17 @@ module sgb (
 	output reg [7:0]  snd_id,
 	output reg        snd_mute,
 	output reg [7:0]  snd_z,
-	output reg        sou_trn_valid
+	output reg        sou_trn_valid,
+
+	// SGB sound LLE taps (SPC700 controller: sgb_sound.sv)
+	output reg        sound_cmd_en,   // pulse when a SOUND ($08) packet completes
+	output reg [7:0]  sound_sfx_a,    // SOUND byte1 (X)
+	output reg [7:0]  sound_sfx_b,    // SOUND byte2
+	output reg [7:0]  sound_attr,     // SOUND byte3
+	output reg [7:0]  sound_score,    // SOUND byte4 (Z)
+	output            sou_trn_wr,     // one 16-bit word valid during SOU_TRN
+	output     [15:0] sou_trn_data,   // {byte_odd, byte_even}
+	output reg        sou_trn_done    // pulse when SOU_TRN frame captured
 );
 
 localparam CMD_PAL01    = 5'h00;
@@ -138,6 +148,11 @@ always @(posedge clk_sys) begin
 		snd_id <= 0;
 		snd_mute <= 0;
 		snd_z <= 0;
+		sound_cmd_en <= 0;
+		sound_sfx_a <= 0;
+		sound_sfx_b <= 0;
+		sound_attr <= 0;
+		sound_score <= 0;
 	 end else if (ce) begin
 		old_p15 <= p15;
 		old_p14 <= p14;
@@ -166,6 +181,7 @@ always @(posedge clk_sys) begin
 		trn_start <= 0;
 		snd_trig <= 0;
 		sou_trn_valid <= 0;
+		sound_cmd_en <= 0;
 		pal_set <= 0;
 		attr_set <= 0;
 		pal0123_wr <= 0;
@@ -199,7 +215,8 @@ always @(posedge clk_sys) begin
 				end
 				CMD_PCT_TRN,
 				CMD_PAL_TRN,
-				CMD_ATTR_TRN: begin
+				CMD_ATTR_TRN,
+				CMD_SOU_TRN: begin
 					if (byte_cnt == 5'd1) trn_start <= 1'b1;
 				end
 				CMD_PAL01,
@@ -355,10 +372,14 @@ always @(posedge clk_sys) begin
 				// sgb_snd uses Z to decide play (1) vs stop (3) vs X bit-7 stop.
 				// SOU_TRN ($49) pulses sou_trn_valid once per transfer.
 				CMD_SOUND: begin
-					if (byte_cnt == 5'd1) snd_id <= data;
+					if (byte_cnt == 5'd1) begin snd_id <= data; sound_sfx_a <= data; end
+					if (byte_cnt == 5'd2) sound_sfx_b <= data;
+					if (byte_cnt == 5'd3) sound_attr  <= data;
 					if (byte_cnt == 5'd4) begin
-						snd_z    <= data;
-						snd_trig <= 1'b1;
+						snd_z        <= data;
+						snd_trig     <= 1'b1;
+						sound_score  <= data;
+						sound_cmd_en <= 1'b1;
 					end
 				end
 				CMD_SOU_TRN: begin
@@ -446,8 +467,10 @@ always @(posedge clk_sys) begin
 	if (reset) begin
 		pct_trn_done <= 0;
 		chr_trn_done <= 0;
+		sou_trn_done <= 0;
 	end else if (ce) begin
 		frame_end <= 0;
+		sou_trn_done <= 0;
 
 		old_lcd_off <= lcd_off;
 		if(~old_lcd_off & lcd_off) begin
@@ -477,6 +500,7 @@ always @(posedge clk_sys) begin
 				if (trn_en) begin
 					if (cmd == CMD_PCT_TRN) pct_trn_done <= 1'b1;
 					if (cmd == CMD_CHR_TRN) chr_trn_done <= 1'b1;
+					if (cmd == CMD_SOU_TRN) sou_trn_done <= 1'b1;
 				end
 			end
 		end
@@ -516,6 +540,12 @@ localparam TILE_PAL_SIZE = 14'd0128;
 (* ramstyle="no_rw_check" *) reg [15:0] attr_files_ram[45*45];
 
 wire trn_data_wr = (ce && lcd_clkena && trn_en && &pix_x[2:0] && !tile_number[8]);
+
+// SOU_TRN ($09) word stream for the SPC700 controller.  The VRAM-capture
+// machinery produces one 16-bit word per 8 pixels; for binary sound data the
+// even byte is bit-plane 0 ([7:0]) and the odd byte is bit-plane 1 ([15:8]).
+assign sou_trn_wr   = trn_data_wr && (cmd == CMD_SOU_TRN);
+assign sou_trn_data = trn_data;
 
 wire tile_map_download = (border_download && ioctl_wr && ioctl_addr >= TILE_RAM_SIZE && ioctl_addr < TILE_RAM_SIZE+TILE_MAP_SIZE);
 wire [9:0] tile_map_wr_addr = tile_map_download ? ioctl_addr[10:1] : pixel_wr_addr[12:3];
