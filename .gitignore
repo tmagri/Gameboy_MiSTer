@@ -39,3 +39,4 @@ c5_pin_model_dump.txt
 *.cdf
 BootROMs/obj/*
 .DS_Store
+sim/sgb_sfx/out/

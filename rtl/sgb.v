@@ -49,7 +49,12 @@ module sgb (
 	output reg [7:0]  snd_id,
 	output reg        snd_mute,
 	output reg [7:0]  snd_z,
-	output reg        sou_trn_valid
+	output reg        sou_trn_valid,
+
+	// SGB built-in SFX bank triggers (playback engine: sgb_sfx_play.v)
+	output reg        sfx_start,
+	output reg        sfx_stop,
+	output reg [6:0]  sfx_index
 );
 
 localparam CMD_PAL01    = 5'h00;
@@ -94,6 +99,13 @@ reg [4:0] cmd;
 reg [1:0] mlt_ctrl;
 reg trn_start, char_trn_tile, pal_set, attr_set;
 
+// Built-in SFX bank trigger state (see CMD_SOUND below)
+reg       sfx_is_b;          // last started effect is a SFX-B (looping) one
+reg [7:0] sfx_a_num;         // latched SOUND byte 1 (SFX-A number)
+reg [7:0] sfx_b_num;         // latched SOUND byte 2 (SFX-B number)
+wire      sfx_hit_a = (sfx_a_num[6:0] >= 7'd1) && (sfx_a_num[6:0] <= 7'd48);
+wire      sfx_hit_b = (sfx_b_num[6:0] >= 7'd1) && (sfx_b_num[6:0] <= 7'd25);
+
 reg [1:0] pal0123_no, pal0123_col_no;
 reg [14:0] pal_color;
 reg pal0123_wr;
@@ -102,6 +114,8 @@ reg [8:0] sys_pal_no[4];
 reg [5:0] attr_file_no;
 reg [1:0] mask_en;
 reg cancel_mask;
+reg pal_cancel_mask;
+reg attr_cancel_mask;
 
 reg [2:0] attr_blk_ctrl;
 reg [5:0] attr_blk_pal;
@@ -138,6 +152,12 @@ always @(posedge clk_sys) begin
 		snd_id <= 0;
 		snd_mute <= 0;
 		snd_z <= 0;
+		sfx_start <= 0;
+		sfx_stop <= 0;
+		sfx_index <= 0;
+		sfx_is_b <= 0;
+		sfx_a_num <= 0;
+		sfx_b_num <= 0;
 	 end else if (ce) begin
 		old_p15 <= p15;
 		old_p14 <= p14;
@@ -166,6 +186,8 @@ always @(posedge clk_sys) begin
 		trn_start <= 0;
 		snd_trig <= 0;
 		sou_trn_valid <= 0;
+		sfx_start <= 0;
+		sfx_stop <= 0;
 		pal_set <= 0;
 		attr_set <= 0;
 		pal0123_wr <= 0;
@@ -354,11 +376,36 @@ always @(posedge clk_sys) begin
 				// so X=$00 and Z=$01 — NOT Packet_2's $0C which is never sent.
 				// sgb_snd uses Z to decide play (1) vs stop (3) vs X bit-7 stop.
 				// SOU_TRN ($49) pulses sou_trn_valid once per transfer.
+				//
+				// Built-in SFX bank (sgb_sfx_play.v): SOUND's SFX-A (byte 1)
+				// and SFX-B (byte 2) numbers trigger the full 73-effect bank
+				// when the packet completes (byte 4): SFX-A n (1..48) plays
+				// record n-1, SFX-B m (1..25) plays record 47+m. Bit 7 of a
+				// SFX byte is the SGB stop request, aimed at whichever channel
+				// is playing; stop takes precedence and a stop byte never
+				// itself (re)starts playback. (DKGB's inline packet is X=$00,
+				// which is out of range, so it only reaches sgb_snd.)
 				CMD_SOUND: begin
-					if (byte_cnt == 5'd1) snd_id <= data;
+					if (byte_cnt == 5'd1) begin
+						snd_id    <= data;
+						sfx_a_num <= data;
+					end
+					if (byte_cnt == 5'd2) sfx_b_num <= data;
 					if (byte_cnt == 5'd4) begin
 						snd_z    <= data;
 						snd_trig <= 1'b1;
+						if ((sfx_a_num[7] && !sfx_is_b) ||
+						    (sfx_b_num[7] &&  sfx_is_b)) begin
+							sfx_stop <= 1'b1;
+						end else if (!sfx_b_num[7] && sfx_hit_b) begin
+							sfx_start <= 1'b1;
+							sfx_index <= 7'd47 + sfx_b_num[6:0];
+							sfx_is_b  <= 1'b1;
+						end else if (!sfx_a_num[7] && sfx_hit_a) begin
+							sfx_start <= 1'b1;
+							sfx_index <= sfx_a_num[6:0] - 7'd1;
+							sfx_is_b  <= 1'b0;
+						end
 					end
 				end
 				CMD_SOU_TRN: begin
@@ -408,18 +455,18 @@ always @(posedge clk_sys) begin
 	end
 end
 
-assign joy_do = (sgb_en & p15 & p14) ? ~{2'b00,joypad_id} : joy_data;
-
-wire [3:0] joy_dir     = ~{ joystick[2], joystick[3], joystick[1], joystick[0] } | {4{p14}};
-wire [3:0] joy_buttons = ~{ joystick[7], joystick[6], joystick[5], joystick[4] } | {4{p15}};
-wire [3:0] joy_data = joy_dir & joy_buttons;
-
 wire [7:0] joystick =
 				(~sgb_en | ~mlt_ctrl[0]) ? (joystick_0 | joystick_1) :
 				(joypad_id == 2'd0) ? joystick_0 :
 				(joypad_id == 2'd1) ? joystick_1 :
 				(joypad_id == 2'd2) ? joystick_2 :
 				                      joystick_3;
+
+wire [3:0] joy_dir     = ~{ joystick[2], joystick[3], joystick[1], joystick[0] } | {4{p14}};
+wire [3:0] joy_buttons = ~{ joystick[7], joystick[6], joystick[5], joystick[4] } | {4{p15}};
+wire [3:0] joy_data = joy_dir & joy_buttons;
+
+assign joy_do = (sgb_en & p15 & p14) ? ~{2'b00,joypad_id} : joy_data;
 
 wire lcd_off = !lcd_on || (lcd_mode == 2'd01);
 reg old_lcd_off;
@@ -551,6 +598,11 @@ wire tile_ram_download = (border_download && ioctl_wr && ioctl_addr < TILE_RAM_S
 wire [11:0] tile_ram_wr_addr = tile_ram_download ? ioctl_addr[12:1] : {char_trn_tile,tile_addr};
 wire [15:0] tile_ram_wr_data = tile_ram_download ? ioctl_dout : trn_data;
 
+// tile_rd_addr is driven in the ce_pix block below; tile_data comes from the
+// tile_ram read port. Declared here (before the ram instance) for tool portability.
+reg  [11:0] tile_rd_addr;
+wire [15:0] tile_data;
+
 dpram #(12,16) tile_ram (
 	.clock_a    ( clk_sys ),
 	.address_a  ( tile_ram_wr_addr ),
@@ -568,7 +620,7 @@ dpram #(12,16) tile_ram (
 reg [14:0] sys_pal_data, pal_wr_data;
 reg [1:0] pal_wr_no, pal_wr_col_no;
 reg [0:59] palette[4];
-reg pal_set_wait, pal_set_busy, pal_wr, pal_cancel_mask, pal_clear;
+reg pal_set_wait, pal_set_busy, pal_wr, pal_clear;
 reg [3:0] pal_set_cnt, pal_set_cnt_r;
 reg [10:0] sys_pal_ram_addr;
 reg output_sgb_pal;
@@ -650,7 +702,6 @@ reg attr_set_busy, attr_blk_busy, attr_lin_busy, attr_div_busy, attr_chr_busy;
 reg [8:0] attr_set_cnt, attr_set_cnt_r;
 reg [10:0] attr_file_ram_addr;
 reg [5:0] attr_file_idx;
-reg attr_cancel_mask;
 
 reg [8:0] attr_tile_no, attr_tile_no_wr;
 reg [4:0] attr_tile_cnt_x, attr_tile_cnt_y;
@@ -879,8 +930,6 @@ endfunction
 
 reg [15:0] bg_map_data;
 reg [1:0] bg_pal_no;
-reg [11:0] tile_rd_addr;
-reg [15:0] tile_data;
 reg [7:0] tile_plane_0, tile_plane_1, tile_plane_2, tile_plane_3;
 reg [7:0] tile_out_0, tile_out_1, tile_out_2, tile_out_3;
 reg [2:0] tile_fetch_cnt;

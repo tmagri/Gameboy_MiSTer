@@ -73,6 +73,18 @@ module gb (
  input  [7:0]  sgb_snd_z,
  input         sgb_sou_trn_valid,
 
+ // SGB built-in SFX bank (sgb_sfx_play.v): triggers from sgb.v, bank
+ // state from Gameboy.sv, SDRAM channel-2 byte port from sdram.sv
+ input         sgb_sfx_start,
+ input         sgb_sfx_stop,
+ input  [6:0]  sgb_sfx_index,
+ input         sfx_bank_ready,
+ input         sfx_bank_download,
+ input  [7:0]  sfx_ram_dout,
+ input         sfx_ram_busy,
+ output [24:0] sfx_ram_addr,
+ output        sfx_ram_rd,
+
 	// Megaduck?
 	input megaduck,
 
@@ -524,13 +536,47 @@ sgb_snd sgb_snd_inst (
 	.pcm_out       ( sgb_pcm           )
 );
 
+// --------------------- SGB built-in SFX bank (HLE) --------------------
+// sgb_sfx_play streams the full 73-effect SGB BIOS SFX bank (BRR) from
+// SDRAM channel 2 and decodes it bit-exact to the ares SNES-DSP algorithm
+// (see sgb_sfx_play.v). Triggered/stopped by sgb.v's CMD_SOUND handling.
+// Single voice: a new start interrupts whatever is playing (chromatic's
+// documented compromise); pcm_out is a sample-and-hold driven to 0 when
+// idle, so no extra gating is needed beyond isSGB.
+wire [15:0] sfx_pcm;
+sgb_sfx_play sgb_sfx_play_inst (
+	.clk_sys    ( clk_sys                                   ),
+	.reset      ( reset_ss                                  ),
+	.run_en     ( isSGB & sfx_bank_ready & ~sfx_bank_download ),
+	.sfx_start  ( sgb_sfx_start                             ),
+	.sfx_stop   ( sgb_sfx_stop                              ),
+	.sfx_index  ( sgb_sfx_index                             ),
+	.ram_addr   ( sfx_ram_addr                              ),
+	.ram_rd     ( sfx_ram_rd                                ),
+	.ram_dout   ( sfx_ram_dout                              ),
+	.ram_busy   ( sfx_ram_busy                              ),
+	.pcm_out    ( sfx_pcm                                   )
+);
+
 // Attenuate SGB PCM (SNES DSP applies voice+master volume; raw BRR is ~93%
 // full-scale). >>2 = 25% to match typical SGB SFX loudness vs GB APU.
 wire signed [15:0] sgb_pcm_att = $signed(sgb_pcm) >>> 2;
-wire [16:0] mix_l = {apu_l[15], apu_l} + {{1{sgb_pcm_att[15]}}, sgb_pcm_att};
-wire [16:0] mix_r = {apu_r[15], apu_r} + {{1{sgb_pcm_att[15]}}, sgb_pcm_att};
-assign audio_l = (mix_l[16] ^ mix_l[15]) ? (mix_l[16] ? 16'h8000 : 16'h7FFF) : mix_l[15:0];
-assign audio_r = (mix_r[16] ^ mix_r[15]) ? (mix_r[16] ? 16'h8000 : 16'h7FFF) : mix_r[15:0];
+// The built-in SFX bank renders at full master volume and is meant to sit in
+// the background as subtle ambience, so attenuate well below the custom BRR
+// (>>6 = /64 = -36dB, chromatic's tuning).
+wire signed [15:0] sfx_pcm_att = isSGB ? ($signed(sfx_pcm) >>> 6) : 16'sd0;
+wire [17:0] mix_l = {{2{apu_l[15]}}, apu_l}
+                  + {{2{sgb_pcm_att[15]}}, sgb_pcm_att}
+                  + {{2{sfx_pcm_att[15]}}, sfx_pcm_att};
+wire [17:0] mix_r = {{2{apu_r[15]}}, apu_r}
+                  + {{2{sgb_pcm_att[15]}}, sgb_pcm_att}
+                  + {{2{sfx_pcm_att[15]}}, sfx_pcm_att};
+wire signed [17:0] mix_l_s = mix_l;
+wire signed [17:0] mix_r_s = mix_r;
+assign audio_l = (mix_l_s >  18'sd32767) ? 16'h7FFF :
+                 (mix_l_s < -18'sd32768) ? 16'h8000 : mix_l[15:0];
+assign audio_r = (mix_r_s >  18'sd32767) ? 16'h7FFF :
+                 (mix_r_s < -18'sd32768) ? 16'h8000 : mix_r[15:0];
 
 // --------------------------------------------------------------------
 // -----------------------serial port()--------------------------------

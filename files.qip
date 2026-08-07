@@ -26,6 +26,8 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/ig_kb.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/megaduck_laptop.sv
 set_global_assignment -name VERILOG_FILE rtl/sgb.v
 set_global_assignment -name VERILOG_FILE rtl/sgb_snd.v
+set_global_assignment -name VERILOG_FILE rtl/sgb_sfx_play.v
+set_global_assignment -name VERILOG_FILE rtl/sfx_bank_dl.v
 set_global_assignment -name VERILOG_FILE rtl/cart.v
 set_global_assignment -name VERILOG_FILE rtl/mappers/mappers.v
 set_global_assignment -name VERILOG_FILE rtl/mappers/mbc1.v

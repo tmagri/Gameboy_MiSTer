@@ -216,6 +216,7 @@ localparam CONF_STR = {
 	"-;",
 	"ONO,Super Game Boy,Off,Palette,On;",
 	"d5FC2,SGB,Load SGB border;",
+	"d5FC8,BIN,Load SGB SFX bank;",
 	"-;",
 	"C,Cheats;",
 	"h0OH,Cheats enabled,Yes,No;",
@@ -364,7 +365,7 @@ hps_io #(.CONF_STR(CONF_STR), .WIDE(1)) hps_io
 	.ioctl_wr(ioctl_wr),
 	.ioctl_addr(ioctl_addr),
 	.ioctl_dout(ioctl_dout),
-	.ioctl_wait(ioctl_wait | save_wait),
+	.ioctl_wait(ioctl_wait | save_wait | sfx_dl_wait),
 	.ioctl_index(filetype),
 	
 	.sd_lba('{sd_lba}),
@@ -431,6 +432,7 @@ wire cgb_boot_download = ioctl_download && (filetype == 4);
 wire dmg_boot_download = ioctl_download && (filetype == 5);
 wire sgb_boot_download = ioctl_download && (filetype == 6);
 wire cgb_lut_download = ioctl_download && (filetype == 7);
+wire sfx_bank_download = ioctl_download && (filetype == 8);
 wire boot_download = cgb_boot_download | dmg_boot_download | sgb_boot_download;
 
 ///////////////////////////// Bootrom added features ///////////////////////////
@@ -524,14 +526,51 @@ sdram sdram
 	.ch1_word   ( 1'b1 ),
 	.ch1_busy   ( save_busy ),
 
-	.ch2_addr   ( 0 ),
-	.ch2_wr     ( 0 ),
-	.ch2_din    ( 0 ),
-	.ch2_rd     ( 0 ),
-	.ch2_dout   (   ),
-	.ch2_busy   (   ),
+	// SGB built-in SFX bank: shared by the bank download (writes,
+	// sfx_bank_dl.v) and the playback engine (reads, sgb_sfx_play.v in gb).
+	// The player is gated off while a download is active, so the mux is
+	// contention-free; both requestors hold their request until ch2_busy
+	// rises (sdram.sv edge-detects requests in its IDLE state only).
+	.ch2_addr   ( sfx_bank_download ? sfx_dl_addr : sfx_ram_addr ),
+	.ch2_wr     ( sfx_dl_wr   ),
+	.ch2_din    ( sfx_dl_din  ),
+	.ch2_rd     ( sfx_bank_download ? 1'b0 : sfx_ram_rd ),
+	.ch2_dout   ( sfx_ram_dout ),
+	.ch2_busy   ( sfx_ram_busy ),
 
 	.refresh    ( sdram_pause_refresh )
+);
+
+/////////////////////////// SGB SFX bank download //////////////////////////////
+// Streams SGB_SFX/bank/sgb_sfx_bank.bin (filetype 8) into SDRAM bank 2'b10.
+// bank_ready is set only for an exact-size download; the playback engine
+// (in gb) is gated by it and by sfx_bank_download.
+wire        sfx_dl_wait;
+wire        sfx_bank_ready;
+wire [24:0] sfx_dl_addr;
+wire        sfx_dl_wr;
+wire [7:0]  sfx_dl_din;
+wire [24:0] sfx_ram_addr;
+wire        sfx_ram_rd;
+wire [7:0]  sfx_ram_dout;
+wire        sfx_ram_busy;
+
+sfx_bank_dl sfx_bank_dl
+(
+	.clk_sys    ( clk_sys          ),
+	.reset      ( reset            ),
+
+	.download   ( sfx_bank_download ),
+	.ioctl_wr   ( ioctl_wr         ),
+	.ioctl_addr ( ioctl_addr       ),
+	.ioctl_dout ( ioctl_dout       ),
+	.dl_wait    ( sfx_dl_wait      ),
+	.bank_ready ( sfx_bank_ready   ),
+
+	.ram_addr   ( sfx_dl_addr      ),
+	.ram_wr     ( sfx_dl_wr        ),
+	.ram_din    ( sfx_dl_din       ),
+	.ram_busy   ( sfx_ram_busy     )
 );
 
 wire dn_write;
@@ -746,6 +785,17 @@ gb gb (
 	.sgb_snd_z         ( sgb_snd_z         ),
 	.sgb_sou_trn_valid ( sgb_sou_trn_valid ),
 
+	// SGB built-in SFX bank
+	.sgb_sfx_start     ( sgb_sfx_start     ),
+	.sgb_sfx_stop      ( sgb_sfx_stop      ),
+	.sgb_sfx_index     ( sgb_sfx_index     ),
+	.sfx_bank_ready    ( sfx_bank_ready    ),
+	.sfx_bank_download ( sfx_bank_download ),
+	.sfx_ram_dout      ( sfx_ram_dout      ),
+	.sfx_ram_busy      ( sfx_ram_busy      ),
+	.sfx_ram_addr      ( sfx_ram_addr      ),
+	.sfx_ram_rd        ( sfx_ram_rd        ),
+
 	// interface to the lcd
 	.lcd_clkena  ( lcd_clkena ),
 	.lcd_data    ( lcd_data   ),
@@ -883,6 +933,8 @@ wire sgb_border_en = sgb_en[1];
 wire sgb_snd_trig, sgb_snd_mute, sgb_sou_trn_valid;
 wire [7:0] sgb_snd_id;
 wire [7:0] sgb_snd_z;
+wire sgb_sfx_start, sgb_sfx_stop;
+wire [6:0] sgb_sfx_index;
 
 sgb sgb (
 	.reset       ( reset       ),
@@ -932,7 +984,11 @@ sgb sgb (
 	.snd_id          ( sgb_snd_id        ),
 	.snd_mute        ( sgb_snd_mute      ),
 	.snd_z           ( sgb_snd_z         ),
-	.sou_trn_valid   ( sgb_sou_trn_valid )
+	.sou_trn_valid   ( sgb_sou_trn_valid ),
+
+	.sfx_start       ( sgb_sfx_start     ),
+	.sfx_stop        ( sgb_sfx_stop      ),
+	.sfx_index       ( sgb_sfx_index     )
 );
 
 reg HSync, VSync;
